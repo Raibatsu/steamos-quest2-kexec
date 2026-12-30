@@ -1,6 +1,6 @@
 #!/bin/bash
 # claim_sweep.sh - how much RAM can the loader claim from the running Horizon? Dry runs only (claim, log, release: nothing jumps). Run with Horizon booted and rooted (adb su),
-# ideally right after Singularity. Prints "extra claim" per setting. Usage: claim_sweep.sh [extra prep: 'prep' to free memory first]
+# ideally right after getting root. Prints "extra claim" per setting. Usage: claim_sweep.sh [extra prep: 'prep' to free memory first]
 B=${Q2_BOOT_DIR:-/mnt/HDD/quest2-boot}
 rsu() { adb shell "su -c '$1'" 2>&1; }
 adb shell "su -c id" 2>&1 | grep -q uid=0 || { echo "no root on Horizon"; exit 1; }

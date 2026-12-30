@@ -1,0 +1,114 @@
+--- a/usr/bin/q2buttons
++++ b/usr/bin/q2buttons
+@@ -29,7 +29,7 @@
+         if line.startswith('N: Name='): name = line.split('=', 1)[1].strip().strip('"')
+         if line.startswith('H: Handlers=') and name:
+             for h in line.split('=', 1)[1].split():
+-                if h.startswith('event') and (name in ('qpnp_pon', 'gpio-keys') or 'pon' in name): out['/dev/input/' + h] = name
++                if h.startswith('event') and (name in ("qpnp_pon", "gpio-keys", "pm8941_pwrkey", "pm8941_resin") or "pon" in name): out['/dev/input/' + h] = name
+     return out
+ 
+ try: pw = pwd.getpwnam('steamos'); UID = pw.pw_uid; HOME = pw.pw_dir
+@@ -61,6 +61,84 @@
+         r = as_user(['pactl', 'set-sink-volume', '@DEFAULT_SINK@', '+5%' if step.endswith('+') else '-5%'])
+     log('volume %s -> %s' % (step, 'ok' if r is not None and r.returncode == 0 else 'FAILED %s' % (r.stderr.strip()[:120] if r else '')))
+ 
++
++# Volume keys calibrate the lens placement live: up = pictures toward the nose (+2 px), down = away (-2 px); hold repeats.
++# Each step dips the backlight briefly so a press is visible. /var/lib/q2/volkeys: "eyeshift" (default), "ipdmm" (virtual eye
++# distance, 1 mm steps) or "volume" (the original system volume).
++import threading
++_ipd_last = [0.0]
++def _ipd_default():
++    try: return {'1': 58, '3': 68}.get(open('/var/lib/q2/ipdpos').read().strip(), 63)
++    except Exception: return 63
++def _blink(times=1):
++    def run():
++        try:
++            bl = '/sys/class/backlight/hollywood-jdi/brightness'
++            cur = int(open(bl).read().strip())
++            for _ in range(times):
++                open(bl, 'w').write(str(max(1, cur // 6))); time.sleep(0.09)
++                open(bl, 'w').write(str(cur)); time.sleep(0.09)
++        except Exception as e: log('blink: %s' % e)
++    threading.Thread(target=run, daemon=True).start()
++
++_rs = {'at': 0.0, 'busy': False}
++def vr_restart_soon():
++    _rs['at'] = time.time() + 6.0
++    if _rs['busy']: return
++    _rs['busy'] = True
++    def run():
++        try:
++            while True:
++                while time.time() < _rs['at']: time.sleep(0.2)
++                began = time.time()
++                subprocess.run(['/usr/bin/q2vr', 'stop'], timeout=30)
++                t0 = time.time(); time.sleep(3)
++                while time.time() - t0 < 90:
++                    try: st = open('/tmp/q2vr/state').read().strip()
++                    except Exception: st = 'stopped'
++                    if st not in ('running', 'stopping', 'starting') and not os.path.exists('/tmp/q2vr/stop'): break
++                    time.sleep(0.5)
++                time.sleep(3)
++                subprocess.run(['systemctl', 'restart', 'q2-vr'], timeout=60); time.sleep(5)
++                for attempt in range(4):
++                    subprocess.run(['/usr/bin/q2vr', 'start'], timeout=30)
++                    time.sleep(25)
++                    if subprocess.run(['pgrep', 'vrcompositor'], capture_output=True).returncode == 0: break
++                    log('VR did not start (try %d) - asking again' % (attempt + 1))
++                log('VR restarted with the new lens setting')
++                if _rs['at'] <= began + 1.0: break      # no taps during the cycle
++        except Exception as e: log('restart: %s' % e)
++        finally: _rs['busy'] = False
++    threading.Thread(target=run, daemon=True).start()
++def lensstep(up):
++    try: cur = float(open('/var/lib/q2/lensadj').read().strip())
++    except Exception: cur = 0.0
++    new = round(max(-250.0, min(250.0, cur + (5.0 if up else -5.0))), 1)
++    try: open('/var/lib/q2/lensadj', 'w').write('%.1f\n' % new)
++    except OSError as e: log('lensadj: %s' % e); return
++    log('lens position %+.1f mm toward the nose - VR restarts after your last tap' % (new / 10.0))
++    vr_restart_soon()
++def volmode():
++    try: return open('/var/lib/q2/volmode').read().strip() or 'lens'
++    except Exception: return 'lens'
++def toggle_volmode():
++    new = 'shift' if volmode() == 'lens' else 'lens'
++    open('/var/lib/q2/volmode', 'w').write(new + '\n'); log('volume keys now adjust: %s' % ('lens centre (mm, restarts VR)' if new == 'lens' else 'picture shift (px, live)'))
++def volkey(up, repeat):
++    try: mode = open('/var/lib/q2/volkeys').read().strip()
++    except Exception: mode = 'eyeshift'
++    if mode == 'volume':
++        volume('5%+' if up else '5%-'); return
++    now = time.time()
++    if repeat and now - _ipd_last[0] < 0.3: return
++    _ipd_last[0] = now
++    f, step, lo, hi, dflt, unit = (('ipdmm', 1, 20, 80, _ipd_default(), 'mm') if mode == 'ipdmm' else ('eyeshift', 6, -200, 200, 0, 'px'))
++    try: cur = int(open('/var/lib/q2/' + f).read().strip())
++    except Exception: cur = dflt
++    new = max(lo, min(hi, cur + (step if up else -step)))
++    try: os.makedirs('/var/lib/q2', exist_ok=True); open('/var/lib/q2/' + f, 'w').write('%d\n' % new)
++    except OSError as e: log('%s: %s' % (f, e)); return
++    log('%s %d %s (volume %s)' % (f, new, unit, 'up' if up else 'down'))
+ fds = {}
+ def reopen():
+     for path, name in devices().items():
+@@ -73,7 +151,7 @@
+ STOCK = '/usr/lib/hwsupport/steamos-powerbuttond'
+ stock = None
+ if os.path.exists(STOCK) and not os.path.exists('/var/lib/q2/ownpower'):
+-    pon = [p for p, n in devices().items() if n == 'qpnp_pon' or 'pon' in n]
++    pon = [p for p, n in devices().items() if n == "qpnp_pon" or "pon" in n or "pwrkey" in n]
+     if pon:
+         try:
+             stock = subprocess.Popen(['runuser', '-u', 'steamos', '--', STOCK] + pon, env=ENV,
+@@ -128,6 +206,7 @@
+                 if vheld[KEY_VOLUP] and vheld[KEY_VOLDOWN]:
+                     if not both_since: both_since = time.time(); combo_done = False
+                     continue
++                if both_since and val == 0 and not combo_done and time.time() - both_since < 1.5: toggle_volmode(); combo_done = True
+                 both_since = 0.0
+-                if val in (1, 2) and not combo_done: volume('5%+' if code == KEY_VOLUP else '5%-')
++                if val in (1, 2) and not combo_done: volkey(code == KEY_VOLUP, val == 2)
+                 if not vheld[KEY_VOLUP] and not vheld[KEY_VOLDOWN]: combo_done = False

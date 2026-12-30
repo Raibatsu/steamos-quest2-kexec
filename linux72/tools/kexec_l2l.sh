@@ -1,5 +1,5 @@
 #!/bin/bash
-# kexec_l2l.sh - Linux -> Linux kexec from a running Stage 2, no Horizon, no Singularity (about 3 minutes, mostly waiting).
+# kexec_l2l.sh - Linux -> Linux kexec from a running Stage 2, no Horizon, no new root session (about 3 minutes, mostly waiting).
 #   usage: kexec_l2l.sh [<kexec.dtb> [<Image> [<initramfs>]]]
 #   defaults: the kernel tree's build output (/mnt/HDD/quest2-linux72/out-up) DTB, and the boot bundle's Image and initramfs.
 # Steps (the manual procedure of 2026-11-25, now scripted): fetch the RUNNING kernel's /sys/firmware/fdt, build the kexec DTB for a free RAM
@@ -59,8 +59,20 @@ for pid in $(ps -eo pid,args | awk '$2 ~ /python3/ && ($0 ~ /nbd_server\.py|kmsg
 ( cd "$B/host" && nohup python3 -I kmsg_udp_recv.py > /tmp/q2_kmsg_recv.log 2>&1 & ); sleep 2
 
 echo "== 5/6 Stage 1 -> NBD root -> Stage 2"
-$TN $HEAD 23 'busybox nbd-client 10.42.0.1 10809 /dev/nbd0; sleep 2; mkdir -p /mnt/newroot; mount -t btrfs -o rw /dev/nbd0 /mnt/newroot && printf "__TAG_%s__\n" ROOTOK
-cat > /run/stage2.sh <<"EOS"
+# Stage 1's init runs /run/stage2.sh within a second of it becoming executable, so that file must only appear once the root is really mounted (otherwise
+# switch_root fails and the kernel panics). First: attach NBD and mount in the background. A btrfs log replay after an unclean shutdown can take minutes.
+$TN $HEAD 23 'busybox nbd-client 10.42.0.1 10809 /dev/nbd0
+i=0; while [ "$(cat /sys/block/nbd0/size 2>/dev/null)" = 0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+mkdir -p /mnt/newroot; rm -f /run/rootok /run/stage2.sh
+setsid sh -c "mount -t btrfs -o rw /dev/nbd0 /mnt/newroot && : > /run/rootok" > /run/mnt.log 2>&1 &' 3 >/dev/null
+ROOTOK=0; T0=$SECONDS
+while [ $((SECONDS-T0)) -lt 240 ]; do
+  $TN $HEAD 23 '[ -e /run/rootok ] && printf "__TAG_%s__\n" ROOTOK' 2 2>/dev/null | grep -q '__TAG_ROOTOK__' && { ROOTOK=1; echo "NBD root mounted after ~$((SECONDS-T0))s"; break; }
+  sleep 1
+done
+[ "$ROOTOK" = 1 ] || { $TN $HEAD 23 'cat /run/mnt.log; dmesg | tail -5' 3; die "could not mount the NBD root in Stage 1 within 4 min (is nbd_server.py running? did disk.img change? see the log above)"; }
+# Second: the root is mounted, hand over. The file is completed under another name and renamed, so init never sees half of it.
+$TN $HEAD 23 'cat > /run/stage2.tmp <<"EOS"
 #!/bin/sh
 mount --move /proc /mnt/newroot/proc
 mount --move /sys /mnt/newroot/sys
@@ -68,8 +80,10 @@ mount --move /dev /mnt/newroot/dev
 mount --move /run /mnt/newroot/run
 exec switch_root /mnt/newroot /sbin/init
 EOS
-chmod +x /run/stage2.sh' 8 | grep -q '__TAG_ROOTOK__' || die "could not mount the NBD root in Stage 1"
-for i in $(seq 1 40); do timeout 2 python3 -I -c "import socket;socket.create_connection(('$HEAD',2323),timeout=2)" 2>/dev/null && { echo "Stage 2 shell is up on $HEAD:2323"; break; }; sleep 3; done
+chmod +x /run/stage2.tmp && mv /run/stage2.tmp /run/stage2.sh' 2 >/dev/null
+UP=0
+for i in $(seq 1 40); do timeout 2 python3 -I -c "import socket;socket.create_connection(('$HEAD',2323),timeout=2)" 2>/dev/null && { UP=1; echo "Stage 2 (SteamOS) shell on $HEAD:2323"; break; }; sleep 3; done
+[ "$UP" = 1 ] || die "the root was mounted but Stage 2 never answered on $HEAD:2323"
 
 echo "== 6/6 wait for the boot services"
 for i in $(seq 1 30); do r=$($TN $HEAD 2323 'echo CAMD=$(systemctl is-active q2-camd)=E' 6 | grep -o 'CAMD=[a-z]*=E'); [ "$r" = "CAMD=active=E" ] && break; sleep 5; done

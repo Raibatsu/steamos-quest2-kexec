@@ -1,0 +1,15 @@
+[Unit]
+Description=Quest 2 audio: start the ADSP and bring up the codecs
+After=local-fs.target
+ConditionPathExists=/usr/bin/q2audio
+ConditionPathExists=/lib/firmware/qcom/sm8250/hollywood/adsp.mdt
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/q2audio start
+# the codec starts at full volume (87), which is painfully loud
+ExecStartPost=/usr/bin/q2audio speaker 40
+
+[Install]
+WantedBy=multi-user.target

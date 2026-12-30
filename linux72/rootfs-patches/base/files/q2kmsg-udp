@@ -1,0 +1,35 @@
+#!/usr/bin/python3
+import ctypes, errno, os, select, socket
+
+try:
+    ctypes.CDLL(None).mlockall(3)
+except Exception:
+    pass
+
+DEST = ("10.42.0.1", 6666)
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+buf = b""
+while True:
+    try:
+        r, _, _ = select.select([fd], [], [], 1.0)
+        if not r:
+            continue
+        while True:
+            try:
+                line = os.read(fd, 8192)
+                if not line:
+                    break
+                try:
+                    sock.sendto(line, DEST)
+                except OSError:
+                    pass
+            except OSError as e:
+                if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    break
+                if e.errno == errno.EPIPE:
+                    # /dev/kmsg ring buffer wrapped: keep reading from next valid record
+                    continue
+                break
+    except Exception:
+        pass

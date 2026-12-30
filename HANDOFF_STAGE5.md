@@ -4,7 +4,7 @@
 1. **NEVER touch `enp34s0` or `Wired connection 1`** via `nmcli`, `ip`, or routing commands — that is the user's PC internet. Quest 2 USB Ethernet (`10.42.0.1/24` <-> `10.42.0.2:23`) auto-connects via isolated NetworkManager profile `quest2-usb` pinned to MAC `02:51:4b:58:00:01` with `ipv4.never-default yes`.
 2. **NEVER write to or flash Quest 2 UFS partitions** — mount/read (`mount -o ro`, `cat`) read-only only.
 3. **NEVER commit device logs, serials, DTBs, or firmware blobs** to git (keep all in gitignored `private-captures/`).
-4. **Singularity root is RAM-only**: after every reboot into Horizon OS, the user must trigger Singularity root. Depending on how Singularity is launched, root is accessible either via `adb shell "su -c '...'"` or via `nc 127.0.0.1 1234`.
+4. **Root is RAM-only**: after every reboot into Horizon OS, the user must get root again. The scripts use `adb shell "su -c '...'"`.
 5. **Always pass `stage2_verified=1`** to `insmod quest_kexec.ko` when `execute=1` is set (otherwise `qkx_dma_gate()` returns `-EOPNOTSUPP` = `Operation not supported on transport endpoint`), and always pass explicit `image=... initrd=... dtb=...` paths so `quest_kexec.ko` never picks up stale default filenames.
 6. **Always pass `preserve_watchdog=1` (alongside `watchdog_recovery=1`)** and **`shutdown_dsps=1`** (which now shuts down `adsp`, `cdsp`, `slpi`, AND `a650_zap` before jump so `0xfdd00000` in `linux,cma` is unlocked cleanly across kexec).
 

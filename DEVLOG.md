@@ -2216,7 +2216,7 @@ that device, not that every DSP was verified stopped.
 - Never touch enp34s0 or "Wired connection 1" (the user's PC internet).
 - Never write to or flash UFS partitions; read-only only.
 - Never commit device logs, serials, DTBs or firmware blobs.
-- Singularity root is RAM-only; re-trigger after each Horizon reboot.
+- Root is RAM-only; re-trigger after each Horizon reboot.
 - Always pass stage2_verified=1, preserve_watchdog=1, watchdog_recovery=1,
   shutdown_dsps=1 with explicit image/initrd/dtb paths when executing.
 

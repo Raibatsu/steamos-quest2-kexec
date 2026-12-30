@@ -26,7 +26,7 @@ hiprio, flushall, CAP_SYS_NICE at 90 Hz) passed all stages; 6+ min SteamVR soak 
 `freeze_secondary_cpus`). loader.c now clears `events_check_enabled` / `pm_abort_suspend` after `migrate_to_reboot_cpu()`.
 
 **Operational notes:** stop `vendor.adsprpcd*`, `vendor.cdsprpcd`, `trackingservice`, `trackingfidelityservice`, wake the
-display (mWakefulness=Awake AND mScreenState=ON), `drop_caches` + `compact_memory` before kexec. Singularity root is
+display (mWakefulness=Awake AND mScreenState=ON), `drop_caches` + `compact_memory` before kexec. Root is
 RAM-only and lost on every Horizon reboot; save `/sys/fs/pstore` right after re-rooting (the exploit can panic Horizon and
 overwrite it). Stage 1 has no kmsg forwarder; restart `host/kmsg_udp_recv.py` and `host/nbd_server.py` after each boot
 (both bind 10.42.0.1). The sections below are the earlier, pre-fix investigation.
@@ -83,7 +83,7 @@ Things that needed care:
 
 ## UPDATE (2026-11-24 night): Linux->Linux kexec works; controller radio diagnosis
 
-- **Linux->Linux kexec (no Horizon, no Singularity) works.** The old `q2kexec` unbound the USB gadget and *then* called `sync()`; with the
+- **Linux->Linux kexec (no Horizon, no new root session) works.** The old `q2kexec` unbound the USB gadget and *then* called `sync()`; with the
   Stage 2 root on NBD over that same USB link, btrfs commit blocked forever (`nbd0: Possible stuck request`) until hung-task reset.
   Fixed: sync first, then unbind. New option `-B <hex base>` places the kernel inside RAM claimed by the loader. Flow: fetch the running
   kernel's `/sys/firmware/fdt`, `tools/make_q2kexec_dtb.py live.dtb kexec.dtb Image initrd out.dtb` (prints the base), then
@@ -373,7 +373,7 @@ otherwise a leaked server serving a deleted directory makes the headset download
 - Code: `linux72/drivers/audio/{cm710x*,ak4331*,q6afe.c}` (cm710x/ak4331 are Meta's 4.19 drivers ported to 7.2), DT at the end of `dts/sm8250-oculus-hollywood-kexec.dts`. Kernel config: SND_SOC_SM8250, SND_SOC_CM710X, SND_SOC_AK4331.
 
 ## Horizon vs Linux capture tooling (2026-11-25)
-`linux72/tools/q2_snapshot.sh` (POSIX sh, runs as root on Horizon or on our Linux) and `horizon_probe.sh` (host wrapper: `horizon|linux snapshot|audio|ctl|dyndbg`, plus `compare <horizon-dir> <linux-dir>`). Output lands in `/mnt/HDD/quest2-probe/` (outside git). `snapshot` = dmesg, logcat, props, clocks, regulators, gpios, pinctrl, power supplies, remoteprocs, ALSA/ASoC, PMIC regmaps, syncboss sysfs and users; `audio` turns on dynamic debug for Meta's q6afe/q6adm/q6asm/q6core/kona/cm710x/ak4331 and plays a tone; `ctl` straces (or ftraces) every process that has /dev/syncboss* open plus logcat and syncboss dynamic debug. Tested end to end on our Linux; the Horizon side needs a Singularity-rooted Horizon boot.
+`linux72/tools/q2_snapshot.sh` (POSIX sh, runs as root on Horizon or on our Linux) and `horizon_probe.sh` (host wrapper: `horizon|linux snapshot|audio|ctl|dyndbg`, plus `compare <horizon-dir> <linux-dir>`). Output lands in `/mnt/HDD/quest2-probe/` (outside git). `snapshot` = dmesg, logcat, props, clocks, regulators, gpios, pinctrl, power supplies, remoteprocs, ALSA/ASoC, PMIC regmaps, syncboss sysfs and users; `audio` turns on dynamic debug for Meta's q6afe/q6adm/q6asm/q6core/kona/cm710x/ak4331 and plays a tone; `ctl` straces (or ftraces) every process that has /dev/syncboss* open plus logcat and syncboss dynamic debug. Tested end to end on our Linux; the Horizon side needs a rooted Horizon boot.
 
 ## What Horizon actually does (strace of Horizon, 2026-11-25; raw traces in /mnt/HDD/quest2-probe/, never commit)
 Tool: static aarch64 strace 6.12 (built from the official release, kept in /mnt/HDD/quest2-boot/tools/), pushed by `horizon_probe.sh horizon trace <secs> "<proc,proc>"`. Horizon has no debugfs and no syscall trace events, so strace is the only way to see its traffic.
@@ -424,7 +424,7 @@ Tool: `horizon_probe.sh horizon rtstart camerainit` ... `stop` (restarts `vendor
 ## Payload window hang: it is base 130, not "every window but 120" (2026-11-26)
 - Evidence: base 120 boots (about a dozen times), **base 140 boots** (2026-11-26, with `initcall_debug ignore_loglevel`, kernel at 0x140000000), **base 130 hangs** 0.31 s into the boot in both crashes we have a log for (`/sys/fs/pstore/console-ramoops-0` ends at `[ 0.310] [drm] Initialized simpledrm`, just after `Freeing initrd memory` at 0.28 s and before the fbcon switch at ~0.36 s; no panic text = a core stalled): in both cases the claim of 130 succeeded, then Linux hung. Both crashes happened because the old order tried 130 first, or fell through to it when 120 was busy. Bases 100/110/150/160/170/180/190/1a0 are untested or were refused (-16) by Horizon. On a fresh Horizon even 130 and 110 answered -16: which windows can be claimed changes from boot to boot.
 - Nothing in Horizon's `/proc/iomem` is special at 0x130000000 (plain System RAM), and the hyp/TZ-protected 2 MB windows move on every Horizon boot, so the most likely cause is a protected window inside the freed part of the payload window (the initrd/DTB pages freed at 0.28 s are reused by the next big allocation). Not proven.
-- Fix in place: `kxc.sh` defaults to `BASES="120 140"` (known-good windows only); `boot_quest2.sh` passes `Q2_BASES` (default `120 140`) and, if both windows answer -16 and nothing jumped, stops with "reboot Horizon, run Singularity, run this script again right away" instead of trying unknown windows (each hang costs a Singularity run).
+- Fix in place: `kxc.sh` defaults to `BASES="120 140"` (known-good windows only); `boot_quest2.sh` passes `Q2_BASES` (default `120 140`) and, if both windows answer -16 and nothing jumped, stops with "reboot Horizon, get root, run this script again right away" instead of trying unknown windows (each hang costs a new root session).
 - To learn more at no extra cost: during a normal session, once, run `Q2_BASES="150" ./boot_quest2.sh --go` (or another untested base) on a fresh Horizon; if it hangs, build DTBs with `make_claim_dtbs.sh ... "initcall_debug ignore_loglevel"` as the 6th argument to see the last initcall in pstore. Record each result here.
 
 ## Maximum RAM from the kexec (2026-11-26): Linux 3.4 GB -> 4.05 GiB described (+18%), stable

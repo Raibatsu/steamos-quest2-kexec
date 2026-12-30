@@ -1,0 +1,15 @@
+[Unit]
+Description=Quest 2 camera auto-exposure (Horizon-style 0xef/0xa3/0xa1)
+After=q2-headtrack.service q2-camd.service
+Wants=q2-headtrack.service q2-camd.service
+ConditionPathExists=/usr/bin/q2camae
+ConditionPathExists=!/var/lib/q2/nocameras
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/q2camae
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

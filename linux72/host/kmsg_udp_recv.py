@@ -2,12 +2,13 @@
 """Host-side live UDP kmsg collector bound only to 10.42.0.1:6666."""
 
 import datetime
+import os
 import socket
 import sys
 
 BIND_IP = "10.42.0.1"
 BIND_PORT = 6666
-LOG_PATH = "/mnt/HDD/quest2-linux72/stage2/kmsg_live.log"
+LOG_PATH = os.environ.get("Q2_KMSG_LOG", "/mnt/HDD/quest2-linux72/stage2/kmsg_live.log")
 IP_FREEBIND = 15
 
 

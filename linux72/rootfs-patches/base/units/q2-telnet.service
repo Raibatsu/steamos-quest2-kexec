@@ -1,0 +1,11 @@
+[Unit]
+Description=Quest 2 USB telnet shell on 2323
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/busybox telnetd -F -l /bin/bash -p 2323
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

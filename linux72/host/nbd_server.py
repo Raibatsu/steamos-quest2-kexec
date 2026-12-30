@@ -12,7 +12,7 @@ import socket
 import struct
 import threading
 
-IMG_PATH = sys.argv[1] if len(sys.argv) > 1 else "/mnt/HDD/q2steamos/disk.img"
+IMG_PATH = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("Q2_DISK_IMG", "/mnt/HDD/q2steamos/disk.img")
 PART_OFFSET = int(sys.argv[2]) if len(sys.argv) > 2 else 2048 * 512
 HOST = "10.42.0.1"
 PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 10809

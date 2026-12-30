@@ -1,0 +1,67 @@
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index b9b106c36..a90325a3d 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1170,6 +1170,12 @@ config BATTERY_CHARGER_SURFACE_RT
+ 	  This driver can also be built as a module. If so, the module
+ 	  will be called surface-rt-ec.
+ 
++config CHARGER_QUEST2
++	tristate "Meta Quest 2 PM8150B charger monitor and control"
++	depends on QCOM_SPMI_ADC5 || COMPILE_TEST
++	help
++	  Reports and safely controls the SMB5 charger of the Quest 2.
++
+ config CHARGER_QCOM_SMB2
+ 	tristate "Qualcomm PMI8998 PMIC charger driver"
+ 	depends on MFD_SPMI_PMIC
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 026ce7c77..71615e2b7 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -130,6 +130,7 @@ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+ obj-$(CONFIG_BATTERY_CHARGER_SURFACE_RT) += surface-rt-ec.o
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
++obj-$(CONFIG_CHARGER_QUEST2)	+= quest2_charger.o
+ obj-$(CONFIG_CHARGER_QCOM_PM8550B)	+= qcom_pm8550b_charger.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+ obj-$(CONFIG_MACSMC_POWER)	+= macsmc-power.o
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index e4d139108..bd1e06d4d 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -598,6 +598,18 @@ config SND_SOC_AK4375
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called snd-soc-ak4375.
+ 
++config SND_SOC_CM710X
++	tristate "C-Media CM710x codec (Meta Quest 2)"
++	depends on I2C && SPI
++	select REGMAP_I2C
++	help
++	  Ported from Meta's Quest 2 kernel.
++
++config SND_SOC_AK4331
++	tristate "AKM AK4331 headphone codec (Meta Quest 2)"
++	depends on I2C
++	select REGMAP_I2C
++
+ config SND_SOC_AK4458
+ 	tristate "AKM AK4458 CODEC"
+ 	depends on I2C
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index aa0396e5b..afe627f4f 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -475,6 +475,10 @@ obj-$(CONFIG_SND_SOC_ADS117X)	+= snd-soc-ads117x.o
+ obj-$(CONFIG_SND_SOC_AK4104)	+= snd-soc-ak4104.o
+ obj-$(CONFIG_SND_SOC_AK4118)	+= snd-soc-ak4118.o
+ obj-$(CONFIG_SND_SOC_AK4375)	+= snd-soc-ak4375.o
++snd-soc-ak4331-y := ak4331.o
++obj-$(CONFIG_SND_SOC_AK4331)	+= snd-soc-ak4331.o
++snd-soc-cm710x-y := cm710x.o cm710x-spi.o
++obj-$(CONFIG_SND_SOC_CM710X)	+= snd-soc-cm710x.o
+ obj-$(CONFIG_SND_SOC_AK4458)	+= snd-soc-ak4458.o
+ obj-$(CONFIG_SND_SOC_AK4535)	+= snd-soc-ak4535.o
+ obj-$(CONFIG_SND_SOC_AK4554)	+= snd-soc-ak4554.o

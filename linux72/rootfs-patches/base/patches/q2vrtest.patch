@@ -1,0 +1,10 @@
+--- a/usr/bin/q2vrtest
++++ b/usr/bin/q2vrtest
+@@ -380,6 +380,7 @@
+ # (render pose held per tick, re-aimed at the newest pose; resamples the finished picture)
+ export Q2VR_TW=$(cat /var/lib/q2/tw 2>/dev/null | tr -cd 0-9 | grep . || echo 0)
+ ${TUPRIO:+export TU_KGSL_PRIO=$TUPRIO}
++export Q2VR_LENSADJ=$(awk 'NR==1{printf "%.1f", $1+0}' /var/lib/q2/lensadj 2>/dev/null || echo 0)
+ export Q2VR_EYESWAP=$EYESWAP Q2VR_IPDPOS=$IPDPOS Q2VR_OLDLENS=$OLDLENS Q2VR_HZ=$VRHZ Q2VR_PHOTON_MS=$PHOTON Q2VR_CTLTYPE="$CTLTYPE" Q2VR_CTLPROFILE="$CTLPROF" Q2VR_CTLCOMP="$CTLCOMP" Q2VR_CTLMODEL="$CTLMODEL"
+ # desk-410: SteamVR's thread watchdogs abort vrserver / vrcompositor when a thread stalls ~5 s.  With an Android game
+ # near the memory limit, a reclaim stall tripped them ("Failed Watchdog timeout in thread Web ... Aborting", then

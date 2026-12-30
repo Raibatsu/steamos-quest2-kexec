@@ -1,0 +1,52 @@
+#!/bin/bash
+# Second half of preparing the SteamOS root: this project's own changes on top of quest2-steamos (runs through run_isolated.sh, after the generated prep script).
+#   /mnt/newroot  the SteamOS root        /patches  staging folder made by quest2.sh: rootfs-patches/ + bin/ + firmware/
+# Safe to run again: the prep script reinstalls the unpatched programs first.
+set -euo pipefail
+R=/mnt/newroot; P=/patches/rootfs-patches; B=/patches/bin; F=/patches/firmware; U=$R/etc/systemd/system
+echo "installing the Linux 7.2 changes"
+
+for p in "$P"/base/patches/*.patch; do patch -s -N -d "$R" -p1 < "$p"; done
+rm -f "$R"/usr/bin/*.orig "$R"/usr/bin/*.rej
+
+install -m 755 "$B"/q2camlive "$B"/q2blobs "$B"/q2ctltrack "$B"/q2kexec "$R/usr/bin/"
+for d in usr/local/bin/busybox usr/bin/busybox-q2 usr/bin/q2busybox usr/lib/q2/busybox; do install -D -m 755 "$B/busybox" "$R/$d"; done
+install -m 755 "$P"/base/files/q2kmsg-udp "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
+
+mkdir -p "$U/multi-user.target.wants" "$U/sysinit.target.wants"
+for f in "$P"/base/units/*.service "$P"/camera/*.service "$P"/radios/*.service; do rm -f "$U/${f##*/}"; install -m 644 "$f" "$U/"; done
+for u in audio camae camd ctltrack radios telnet usb0 kmsgudp acm-shell buttons headtrack; do ln -sfn "../q2-$u.service" "$U/multi-user.target.wants/q2-$u.service"; done
+for u in usb0 kmsgudp acm-shell; do ln -sfn "../q2-$u.service" "$U/sysinit.target.wants/q2-$u.service"; done
+rm -f "$U"/multi-user.target.wants/q2-{vr,desktop}.service    # started on request: quest2.sh vr
+
+# the root disk is on the USB network: nothing may reconfigure usb0
+mkdir -p "$R/etc/systemd/network" "$R/etc/sysctl.d"
+printf '[Match]\nName=usb0\n\n[Link]\nUnmanaged=yes\nRequiredForOnline=no\n' > "$R/etc/systemd/network/10-usb0-unmanaged.network"
+printf 'vm.min_free_kbytes = 65536\nkernel.hung_task_timeout_secs = 30\n' > "$R/etc/sysctl.d/90-q2-nbd.conf"
+ln -sfn /dev/null "$R/etc/systemd/network/99-default.link"    # never rename usb0 or change its address
+# not useful here, or in the way: SteamOS's own access point would take over the Wi-Fi chip
+rm -f "$U"/multi-user.target.wants/{softapmanager,iris-driver-rebind,avahi-daemon}.service "$U/sockets.target.wants/avahi-daemon.socket"
+for u in systemd-networkd.service systemd-networkd.socket softapmanager.service iris-driver-rebind.service avahi-daemon.service avahi-daemon.socket; do ln -sfn /dev/null "$U/$u"; done
+echo 1 > "$R/etc/q2-nosteam"
+
+# These add Android network groups (3003-3005) that only the 4.19 kernel has; here they stop NetworkManager, polkit, resolved and timesyncd from starting
+rm -f "$U"/*.service.d/q2-inet.conf
+# folders the preparation made as root inside the steamos user's home (uid 1000)
+for d in .config .local .local/share .local/share/Steam .local/share/Steam/config; do [ ! -d "$R/home/steamos/$d" ] || chown 1000:1000 "$R/home/steamos/$d"; done
+
+# settings: only defaults, never overwrite what the user changed later
+S=$R/var/lib/q2; mkdir -p "$S" "$R/var/log/q2"; rm -f "$S/nobuttons" "$S/novr"
+def() { [ -e "$S/$1" ] || printf '%s' "${2:-}" > "$S/$1"; }
+for f in island_off island_nopc noaudio nobt noautostart; do def $f; done    # parts of the 4.19 port that this kernel replaces
+def stayawake $'1\n'; def q2ht_camera $'0\n'; def vrhz $'90\n'; def eyeshift $'40\n'; def volkeys $'ipdmm\n'; def volmode $'shift\n'
+
+mkdir -p "$R/usr/lib/firmware/ath11k/QCA6390/hw2.0"
+install -m 644 "$F"/ath11k/* "$R/usr/lib/firmware/ath11k/QCA6390/hw2.0/"
+if [ -d "$F/headset" ]; then
+  mkdir -p "$R/usr/lib/firmware/qcom/sm8250/hollywood"
+  install -m 644 "$F"/headset/{adsp,a650_zap}* "$R/usr/lib/firmware/qcom/sm8250/hollywood/"
+  install -m 644 "$F"/headset/a650_{sqe.fw,gmu.bin} "$R/usr/lib/firmware/qcom/"
+  install -m 644 "$F/headset/CM710X.bin" "$R/usr/lib/firmware/"
+else echo "note: no audio firmware from the headset yet"; fi
+for l in bin lib sbin; do [ -L "$R/$l" ] || { echo "/$l is no longer a link to /usr: this disk would not start"; exit 1; }; done
+echo "root filesystem ready"

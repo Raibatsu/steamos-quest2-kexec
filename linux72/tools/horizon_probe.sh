@@ -1,6 +1,6 @@
 #!/bin/bash
 # horizon_probe.sh - run q2_snapshot.sh on the headset (Horizon over adb root, or our Linux over telnet) and pull the result to this computer, to compare the two.
-#   horizon_probe.sh horizon snapshot|audio|ctl|dyndbg ...   Horizon (Quest OS) booted and rooted with Singularity, adb connected
+#   horizon_probe.sh horizon snapshot|audio|ctl|dyndbg ...   Horizon (Quest OS) booted and rooted, adb connected
 #   horizon_probe.sh linux   snapshot|audio|ctl|dyndbg ...   our Stage 2 (telnet 10.42.0.2:2323), via the host's 10.42.0.1 web server
 #   horizon_probe.sh horizon rtstart <name>                  restart the tracking services under strace (captures their boot-time init); finish with: horizon_probe.sh horizon stop
 #   horizon_probe.sh compare <horizon-dir> <linux-dir>       side-by-side summary of what differs (clocks, regulators, gpios, pinctrl, props, asoc, regmaps)
@@ -48,7 +48,7 @@ EOF
 if [ "$sys" = horizon ]; then
   command -v adb >/dev/null || die "adb not installed"
   adb devices | grep -q 'device$' || die "no adb device (Horizon booted? USB connected?)"
-  adb shell "su -c id" 2>&1 | grep -q 'uid=0' || die "no root on Horizon: run Singularity first"
+  adb shell "su -c id" 2>&1 | grep -q 'uid=0' || die "no root on Horizon: get root first"
   R=/data/local/tmp/q2snap
   adb shell "rm -rf $R; mkdir -p $R" >/dev/null
   adb push "$HERE/q2_snapshot.sh" /data/local/tmp/q2_snapshot.sh >/dev/null || die "push script"

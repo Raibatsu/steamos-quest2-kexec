@@ -1,0 +1,15 @@
+[Unit]
+Description=Quest 2 port: stream /dev/kmsg over UDP to 10.42.0.1:6666
+DefaultDependencies=no
+After=q2-usb0.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/q2kmsg-udp
+Restart=always
+RestartSec=1
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=50
+
+[Install]
+WantedBy=sysinit.target multi-user.target

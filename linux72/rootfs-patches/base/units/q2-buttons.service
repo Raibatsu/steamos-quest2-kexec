@@ -1,0 +1,12 @@
+[Unit]
+Description=Quest 2: power and volume buttons like the Steam Frame
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/q2buttons
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

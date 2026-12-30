@@ -1,0 +1,292 @@
+#!/bin/bash
+# quest2.sh - build everything and boot a Quest 2 into SteamOS + SteamVR with one command. Run it as your normal user; it asks for sudo when needed.
+#
+#   ./quest2.sh          do everything that is still missing, boot SteamOS, start SteamVR
+#   ./quest2.sh setup    only download and build (the headset is not needed)
+#   ./quest2.sh test     rehearse the boot: copies the files and checks the memory, stays in Quest OS
+#   ./quest2.sh vr       start SteamVR (SteamOS is already running)
+#   ./quest2.sh shell    open a root shell on the headset
+#   ./quest2.sh stop     shut the headset down cleanly and stop the servers on this PC
+#
+# Everything is kept in ~/quest2 (change it with Q2_HOME=/some/folder). Finished steps are skipped the next time; a step runs again when its files in
+# this repository change. The SteamOS disk is only created once, so what you install on it stays. On the headset only temporary files in
+# /data/local/tmp are written.
+set -euo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); L72=$REPO/linux72
+W=${Q2_HOME:-$HOME/quest2}
+export Q2_BOOT_DIR=$W/boot Q2_DISK_IMG=${Q2_DISK_IMG:-$W/disk.img} Q2_KMSG_LOG=$W/headset-kernel.log
+HEAD=10.42.0.2; USB_MAC=02:51:4B:58:00:01; JOBS=${JOBS:-$(nproc)}
+KERNEL_419=4.19.325-cip128-st12          # the Quest OS kernel the module is built for
+export GIT_TERMINAL_PROMPT=0
+
+# exact versions of everything that is downloaded
+LINUX_URL=https://github.com/overpressure/linux;                     LINUX_REV=a47ef53148a9bcf3e46156bfd15cfaad4b5058cd
+PORT_URL=https://github.com/URFAVF3MBOY/quest2-steamos
+PORT_KERNEL_REV=cab4f8b                  # kernel layer and camera tools
+PORT_INIT_REV=6af9f8f                    # boot script the disk preparation is generated from
+HORIZON_URL=https://github.com/facebookincubator/oculus-linux-kernel;     HORIZON_REV=6bde5fc06b252c97761bc0963dd13c1abcf377ab
+BUSYBOX_URL=https://busybox.net/downloads/busybox-1.36.1.tar.bz2;         BUSYBOX_SHA=b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314
+PORT_IMG_URL=$PORT_URL/releases/download/v0.1/boot_steamos.img;           PORT_IMG_SHA=9a36770c9292afd9a415ec1bba084bfcf58b3026f61bef573f9c539b89fce137
+VALVE_URL=https://steamdeck-images.steamos.cloud/vr/20260921.6090922/deckard-20260921.6090922-0.5.0.raucb
+ROOTFS_SHA=5c53ff2ed7dc78f313a19fc9224aa07e7fb63271b811a4ada295441a0361e6a8
+CAIBX_SHA=26e3841a5ff5ed6a97eed03ca9379ee3e66420700ec62c7670fe9a8032b3dd5c
+WIFI_URL=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/9a2a3333228a853a6e1f0fbb4ce0176335c337df/ath11k/QCA6390/hw2.0
+WIFI_SHA="amss.bin=8ab2a06422e3989012df423bb6a156fde2c3feb4cd5db4c5d3588f674dc872ff board-2.bin=4aa9f0fe15e9e2b6f9bb13b7187ed8ce035d9d46fb65fac5d5eba2c4e7edc091 m3.bin=1921d25edb52f90a7a0acc7275861e14399f904d579aae9f7ab1c4d28533fad6"
+
+say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+note() { printf '   %s\n' "$*"; }
+die()  { printf '\n\033[1;31mSTOPPED:\033[0m %s\n' "$*" >&2; exit 1; }
+# quiet LOGNAME command...: long builds go to a log file; on failure the end of it is shown
+quiet() { local log=$W/logs/$1.log; shift; "$@" >> "$log" 2>&1 || { tail -n 25 "$log" >&2; die "that step failed; full log: $log"; }; }
+key()  { (cd "$REPO" && find "$@" -type f ! -name '*.o' ! -name '*.ko' ! -name '*.cmd' ! -name '*.mod*' ! -name 'Module.symvers' ! -name 'modules.order' ! -path '*/__pycache__/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16); }
+headset_files() { [ ! -d "$W/firmware/headset" ] || echo +headset; }
+fresh() { [ "$(cat "$W/done/$1" 2>/dev/null)" = "$2" ]; }      # fresh STEP KEY: finished before, with the same input files?
+finished() { echo "$2" > "$W/done/$1"; }
+download() { # URL FILE SHA256
+  [ -f "$2" ] && echo "$3  $2" | sha256sum --quiet -c - >/dev/null 2>&1 && return 0
+  note "downloading ${2##*/}"; mkdir -p "$(dirname "$2")"
+  curl -fL --retry 5 --retry-delay 3 -C - --progress-bar -o "$2.part" "$1" || { rm -f "$2.part"; curl -fL --retry 5 --progress-bar -o "$2.part" "$1"; } || die "could not download $1"
+  echo "$3  $2.part" | sha256sum --quiet -c - || { rm -f "$2.part"; die "$1 is not the expected file (checksum differs)"; }
+  mv "$2.part" "$2"
+}
+source_tree() { # DIR URL REVISION: a clean checkout of exactly that revision
+  if [ ! -e "$1/.git" ]; then git init -q "$1"; git -C "$1" remote add origin "$2"; fi
+  if ! git -C "$1" cat-file -e "$3^{commit}" 2>/dev/null; then note "downloading ${1##*/} (source code)"; git -C "$1" fetch --progress --depth 1 origin "$3" || die "could not download $2 at $3"; fi
+  git -C "$1" checkout -q -f "$3" && git -C "$1" clean -q -fdx
+}
+
+# ---------------------------------------------------------------- build steps
+step_tools() {
+  local miss=() c
+  for c in git make gcc bc bison flex cpio dtc fdtput python3 curl patch clang ld.lld llvm-nm aarch64-linux-gnu-gcc unsquashfs btrfs unshare adb nmcli telnet perl; do command -v $c >/dev/null || miss+=($c); done
+  echo '#include <openssl/opensslv.h>' | gcc -E - >/dev/null 2>&1 || miss+=(openssl-headers)
+  echo '#include <libelf.h>' | gcc -E - >/dev/null 2>&1 || miss+=(libelf-headers)
+  python3 -c 'from compression import zstd' 2>/dev/null || python3 -c 'import zstandard' 2>/dev/null || miss+=(python-zstandard)
+  [ ${#miss[@]} = 0 ] && return 0
+  say "Installing missing tools: ${miss[*]}"
+  if command -v pacman >/dev/null; then sudo pacman -S --needed base-devel git bc cpio dtc python python-zstandard openssl libelf perl curl patch clang lld llvm aarch64-linux-gnu-gcc squashfs-tools btrfs-progs android-tools networkmanager inetutils
+  elif command -v apt-get >/dev/null; then sudo apt-get update && sudo apt-get install build-essential git bc bison flex cpio device-tree-compiler python3 python3-zstandard libssl-dev libelf-dev perl curl patch clang lld llvm gcc-aarch64-linux-gnu libc6-dev-arm64-cross squashfs-tools btrfs-progs adb network-manager telnet
+  else die "please install these with your package manager, then run this again: ${miss[*]}"; fi || die "the tools were not installed"
+  hash -r; for c in "${miss[@]}"; do case $c in *-headers|python-*) ;; *) command -v "$c" >/dev/null || die "$c is still missing";; esac; done
+}
+
+step_port() { # programs of the quest2-steamos project: its published boot image, plus two versions of its source
+  download "$PORT_IMG_URL" "$W/downloads/boot_steamos.img" "$PORT_IMG_SHA"
+  local k; k=$(key linux72/host/unpack_ramdisk.py)
+  fresh ramdisk "$k" || { rm -rf "$W/ramdisk"; quiet ramdisk python3 -I "$L72/host/unpack_ramdisk.py" "$W/downloads/boot_steamos.img" "$W/ramdisk"; finished ramdisk "$k"; }
+  local r; for r in "$PORT_KERNEL_REV" "$PORT_INIT_REV"; do
+    [ -e "$W/src/port-$r/.complete" ] && continue
+    note "downloading quest2-steamos ($r)"
+    [ -d "$W/src/port.git" ] || git clone -q --bare --filter=blob:none "$PORT_URL" "$W/src/port.git" || die "could not download $PORT_URL"
+    rm -rf "$W/src/port-$r"; mkdir -p "$W/src/port-$r"
+    git -C "$W/src/port.git" archive "$r" kernel image/src steamos-install | tar -x -C "$W/src/port-$r" || die "could not read quest2-steamos $r"
+    touch "$W/src/port-$r/.complete"
+  done
+}
+
+step_kernel() {
+  local k; k=$(key linux72/dts linux72/drivers linux72/patches linux72/hollywood-kexec.config linux72/tools/apply_upstream_layer.sh)$LINUX_REV
+  fresh kernel "$k" && return 0
+  say "Building Linux 7.2 (the longest step)"
+  local S=$W/src/linux O=$W/build/linux Q=arch/arm64/boot/dts/qcom; rm -f "$W/logs/kernel.log"
+  source_tree "$S" "$LINUX_URL" "$LINUX_REV"; cd "$S"
+  quiet kernel bash "$L72/tools/apply_upstream_layer.sh" "$S" "$W/src/port-$PORT_KERNEL_REV"
+  quiet kernel git apply "$L72/patches/kexec-over-upstream.patch"
+  quiet kernel git apply "$L72/patches/audio-charger-kbuild.patch"
+  cp "$L72"/dts/* $Q/
+  cp "$L72/hollywood-kexec.config" arch/arm64/configs/
+  cp "$L72/drivers/panel-oculus-hollywood-jdi.c" drivers/gpu/drm/panel/
+  cp "$L72/drivers/qcom-pm8150l-lcdb.c" drivers/regulator/
+  cp "$L72/drivers/quest2_charger.c" drivers/power/supply/
+  cp "$L72"/drivers/audio/{ak4331,cm710x}* sound/soc/codecs/
+  cp "$L72/drivers/audio/q6afe.c" sound/soc/qcom/qdsp6/
+  cp "$L72/drivers/audio/sm8250.c" sound/soc/qcom/
+  mkdir -p "$O"; cp arch/arm64/configs/gabe_defconfig "$O/.config"
+  local M=(make "O=$O" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-)
+  quiet kernel env ARCH=arm64 scripts/kconfig/merge_config.sh -m -O "$O" "$O/.config" arch/arm64/configs/hollywood.config arch/arm64/configs/hollywood-kexec.config
+  quiet kernel "${M[@]}" olddefconfig
+  local o; for o in CHARGER_QUEST2 SND_SOC_CM710X ATH11K_PCI BLK_DEV_NBD BTRFS_FS REGULATOR_QCOM_PM8150L_LCDB; do grep -q "^CONFIG_$o=y" "$O/.config" || die "kernel option $o is missing from the configuration"; done
+  quiet kernel "${M[@]}" -j"$JOBS" Image qcom/sm8250-oculus-hollywood-kexec.dtb
+  cp "$O/arch/arm64/boot/Image" "$Q2_BOOT_DIR/Image-linux72"; cp "$O/$Q/sm8250-oculus-hollywood-kexec.dtb" "$Q2_BOOT_DIR/"
+  cd "$W"; finished kernel "$k"
+}
+
+step_module() {
+  local k; k=$(key loader patches/horizon-extract-cert.patch)$HORIZON_REV
+  fresh module "$k" && return 0
+  local S=$W/src/horizon O=$W/build/horizon; rm -f "$W/logs/module.log"
+  local M=(make -C "$S" "O=$O" LOCALVERSION= ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip)
+  local kk; kk=$(key loader/horizon.config patches/horizon-extract-cert.patch)$HORIZON_REV
+  if ! fresh horizon "$kk"; then
+    say "Building Meta's kernel source (needed to compile the boot module)"
+    source_tree "$S" "$HORIZON_URL" "$HORIZON_REV"
+    quiet module patch -d "$S" -p1 -i "$REPO/patches/horizon-extract-cert.patch"
+    rm -rf "$O"; mkdir -p "$O"; cp "$REPO/loader/horizon.config" "$O/.config"
+    quiet module "${M[@]}" olddefconfig
+    quiet module "${M[@]}" -j"$JOBS" vmlinux modules_prepare
+    quiet module env -C "$O" scripts/mod/modpost -m -o Module.symvers vmlinux
+    [ "$(wc -l < "$O/Module.symvers")" -gt 10000 ] || die "the symbol list of Meta's kernel is incomplete"
+    finished horizon "$kk"
+  fi
+  say "Building the boot module"
+  rm -rf "$W/build/loader"; mkdir -p "$W/build/loader"; cp "$REPO"/loader/{Makefile,*.c,*.h,*.S} "$W/build/loader/"
+  quiet module "${M[@]}" "M=$W/build/loader" modules
+  modinfo -F vermagic "$W/build/loader/quest_kexec.ko" | grep -q "^$KERNEL_419 " || die "the module was built for the wrong kernel"
+  cp "$W/build/loader/quest_kexec.ko" "$Q2_BOOT_DIR/"; finished module "$k"
+}
+
+step_stage1() { # busybox, the small ARM tools and the RAM disk
+  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2camlive-mask-init.patch)$BUSYBOX_SHA$(headset_files)
+  fresh stage1 "$k" && return 0
+  say "Building the start-up RAM disk and tools"; rm -f "$W/logs/stage1.log"
+  local BB=$W/build/busybox T=$W/tools S=$W/build/stage1 C=$W/build/q2cam p
+  download "$BUSYBOX_URL" "$W/downloads/busybox-1.36.1.tar.bz2" "$BUSYBOX_SHA"
+  rm -rf "$BB" "$S" "$C"; mkdir -p "$BB" "$T" "$S"/{bin,sbin,etc,lib/firmware/qcom/sm8250/hollywood} "$C"
+  tar -xjf "$W/downloads/busybox-1.36.1.tar.bz2" -C "$BB" --strip-components=1
+  quiet stage1 make -C "$BB" defconfig
+  sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/; s/^CONFIG_TC=y/# CONFIG_TC is not set/' "$BB/.config"    # tc does not build with current kernel headers
+  quiet stage1 make -C "$BB" -j"$JOBS" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- busybox
+  install -m 755 "$BB/busybox" "$T/busybox"
+  quiet stage1 aarch64-linux-gnu-gcc -O2 -static -o "$T/q2kexec" "$L72/tools/q2kexec.c"
+  mkdir -p "$C/image/src"; cp -r "$W/src/port-$PORT_KERNEL_REV/image/src/q2cam" "$C/image/src/"
+  quiet stage1 patch -d "$C" -p1 -i "$L72/tools/q2camlive-mask-init.patch"
+  for p in q2camlive_main:q2camlive q2blobs:q2blobs q2ctltrack:q2ctltrack; do
+    quiet stage1 env -C "$C/image" aarch64-linux-gnu-gcc -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -nostdinc \
+      -isystem "$(aarch64-linux-gnu-gcc -print-file-name=include)" -Isrc/q2cam/inc -Isrc/q2cam -w -o "$T/${p##*:}" "src/q2cam/${p%%:*}.c"
+  done
+  cp "$T/busybox" "$T/q2kexec" "$S/bin/"; cp "$W"/ramdisk/usr/share/q2fw/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"
+  if [ -d "$W/firmware/headset" ]; then     # better: the versions this headset came with
+    cp "$W"/firmware/headset/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"; cp "$W"/firmware/headset/a650_zap.* "$S/lib/firmware/qcom/sm8250/hollywood/"
+  fi
+  install -m 755 "$L72/stage1/init" "$S/init"
+  echo 'root::0:0:root:/root:/bin/sh' > "$S/etc/passwd"; echo 'root:x:0:' > "$S/etc/group"
+  (cd "$S" && find . | LC_ALL=C sort | cpio -o -H newc --owner=0:0 --quiet | gzip -9n) > "$Q2_BOOT_DIR/initramfs-linux72.cpio.gz"
+  cp "$T/q2kexec" "$Q2_BOOT_DIR/"; finished stage1 "$k"
+}
+
+step_bundle() {
+  local k; k=$(cat "$Q2_BOOT_DIR"/{Image-linux72,initramfs-linux72.cpio.gz,quest_kexec.ko,q2kexec} | sha256sum | cut -c1-16)$(key linux72/tools linux72/host)
+  fresh bundle "$k" && return 0
+  say "Putting the boot files together"
+  cp "$L72"/tools/{boot_quest2.sh,kexec_l2l.sh,kxc.sh,make_claim_dtbs.sh} "$Q2_BOOT_DIR/"
+  cp "$L72"/host/{nbd_server,kmsg_udp_recv,tn}.py "$L72/tools/make_q2kexec_dtb.py" "$Q2_BOOT_DIR/host/"
+  cd "$Q2_BOOT_DIR"; rm -rf dtb
+  BASES="120 130 140" quiet bundle bash make_claim_dtbs.sh sm8250-oculus-hollywood-kexec.dtb Image-linux72 initramfs-linux72.cpio.gz dtb fan
+  sha256sum Image-linux72 initramfs-linux72.cpio.gz quest_kexec.ko q2kexec sm8250-oculus-hollywood-kexec.dtb kxc.sh dtb/*.dtb > MANIFEST.sha256
+  cd "$W"; finished bundle "$k"
+}
+
+servers_running() { pgrep -f 'nbd_server\.py' >/dev/null; }
+
+step_disk() {
+  local k e; k=$(key linux72/rootfs-patches)$(cat "$W/done/stage1")
+  [ -f "$Q2_DISK_IMG" ] && fresh disk "$k" && return 0
+  servers_running && die "the headset may be using the SteamOS disk. Run '$0 stop' first"
+  if [ ! -f "$Q2_DISK_IMG" ]; then
+    say "Downloading SteamOS from Valve (several GB; this can take an hour)"
+    if ! echo "$CAIBX_SHA  $W/downloads/rootfs.img.caibx" | sha256sum --quiet -c - >/dev/null 2>&1; then
+      note "downloading Valve's file list"; curl -fL --retry 5 --progress-bar -o "$W/downloads/valve.raucb" "$VALVE_URL" || die "could not download $VALVE_URL"
+      rm -rf "$W/downloads/valve"; quiet disk unsquashfs -no-xattrs -d "$W/downloads/valve" "$W/downloads/valve.raucb"
+      for e in $(find "$W/downloads/valve" -name '*.caibx'); do echo "$CAIBX_SHA  $e" | sha256sum --quiet -c - >/dev/null 2>&1 && cp "$e" "$W/downloads/rootfs.img.caibx"; done
+      echo "$CAIBX_SHA  $W/downloads/rootfs.img.caibx" | sha256sum --quiet -c - || die "Valve's bundle does not contain the expected SteamOS version"
+      rm -rf "$W/downloads/valve" "$W/downloads/valve.raucb"
+    fi
+    python3 -I "$L72/host/fetch_steamos.py" "$W/src/port-$PORT_KERNEL_REV/steamos-install" "$W/downloads/rootfs.img.caibx" "$W/downloads/disk.new" "$ROOTFS_SHA" || die "the SteamOS download did not finish; run this again to continue it"
+    mv "$W/downloads/disk.new" "$Q2_DISK_IMG"
+  fi
+  say "Preparing the SteamOS disk for the Quest 2 (needs sudo to mount it)"
+  for e in $WIFI_SHA; do download "$WIFI_URL/${e%%=*}" "$W/firmware/ath11k/${e%%=*}" "${e#*=}"; done
+  python3 -I "$L72/rootfs-patches/base/make_prep.py" "$W/src/port-$PORT_INIT_REV/image/src/init/init" "$W/build/prep.sh" || die "could not create the disk preparation script"
+  rm -rf "$W/build/stage"; mkdir -p "$W/build/stage"
+  cp -r "$L72/rootfs-patches" "$W/firmware" "$W/build/stage/"; cp -r "$W/tools" "$W/build/stage/bin"
+  sudo bash "$L72/host/prepare_disk.sh" "$Q2_DISK_IMG" "$W/ramdisk" "$W/build/prep.sh" "$W/build/stage" > "$W/logs/prepare.log" 2>&1 || { tail -n 25 "$W/logs/prepare.log" >&2; die "preparing the disk failed; full log: $W/logs/prepare.log"; }
+  finished disk "$k"
+}
+
+step_network() { # a fixed address for the headset's USB network; it never becomes the default route
+  local c
+  while IFS= read -r c; do [ "$(nmcli -g 802-3-ethernet.mac-address connection show uuid "$c" 2>/dev/null | tr -d '\\' | tr a-f A-F)" = "$USB_MAC" ] && return 0; done < <(nmcli -g UUID connection show)
+  say "Setting up the USB network"
+  nmcli connection add type ethernet con-name quest2-usb ifname '*' ethernet.mac-address $USB_MAC ipv4.method manual ipv4.addresses 10.42.0.1/24 ipv4.never-default yes ipv6.method disabled >/dev/null || die "NetworkManager did not accept the USB network"
+  if systemctl is-active -q firewalld 2>/dev/null; then nmcli connection modify quest2-usb connection.zone trusted; fi
+  if systemctl is-active -q ufw 2>/dev/null; then sudo ufw allow from $HEAD to 10.42.0.1 port 10809 proto tcp; sudo ufw allow from $HEAD to 10.42.0.1 port 6666 proto udp; fi
+}
+
+# ---------------------------------------------------------------- headset
+on_headset() { adb shell "su -c '$1'" 2>/dev/null; }
+
+check_headset() {
+  say "Checking the headset"
+  adb start-server >/dev/null 2>&1 || true
+  [ "$(adb devices | grep -c 'device$')" = 1 ] || die "connect exactly one headset by USB, with Quest OS running and USB debugging allowed"
+  local m v; m=$(adb shell getprop ro.product.device | tr -d '\r'); v=$(adb shell uname -r | tr -d '\r')
+  [ "$m" = hollywood ] || die "this is not a Quest 2 (it reports '$m')"
+  case "$v" in "$KERNEL_419"*) ;; *) die "this headset runs kernel $v, but this project supports only $KERNEL_419. Nothing was changed";; esac
+  on_headset id | grep -q 'uid=0' || die "a root shell (su) is needed on Quest OS"
+  note "Quest 2, kernel $v"
+  if [ ! -e "$W/firmware/headset/.complete" ]; then
+    note "copying audio and GPU firmware from this headset (kept on this PC)"
+    local d=$W/firmware/headset f; rm -rf "$d"; mkdir -p "$d.new"
+    for f in $(on_headset 'ls /vendor/firmware_mnt/image/' | tr -d '\r' | grep -E '^(adsp\.(mdt|b[0-9]+)|adspr\.jsn|adspua\.jsn|a650_zap\.(mdt|b[0-9]+))$'); do
+      adb exec-out "su -c 'cat /vendor/firmware_mnt/image/$f'" > "$d.new/$f"; [ "$(on_headset "sha256sum /vendor/firmware_mnt/image/$f" | cut -d' ' -f1)" = "$(sha256sum "$d.new/$f" | cut -d' ' -f1)" ] || die "copying $f from the headset failed"
+    done
+    adb exec-out "su -c 'cat /vendor/firmware/CM710X.bin'" > "$d.new/CM710X.bin"
+    for f in a650_sqe.fw a650_gmu.bin; do adb exec-out "su -c 'cat /vendor/firmware/$f'" > "$d.new/$f"; done
+    [ -s "$d.new/a650_sqe.fw" ] && [ -s "$d.new/a650_gmu.bin" ] && [ -s "$d.new/adsp.mdt" ] && [ -s "$d.new/a650_zap.mdt" ] && [ -s "$d.new/CM710X.bin" ] || die "the headset's firmware files were not found"
+    touch "$d.new/.complete"; mv "$d.new" "$d"
+  fi
+}
+
+step_headset() { check_headset; }
+
+linux_up() { timeout 3 python3 -I -c "import socket; socket.create_connection(('$HEAD', 2323), timeout=2)" 2>/dev/null; }
+run_linux() { python3 -I "$Q2_BOOT_DIR/host/tn.py" $HEAD 2323 "$1" "$2"; }
+
+setup() {
+  [ "$(id -u)" != 0 ] || die "run this as your normal user, not with sudo"
+  mkdir -p "$W"/{src,build,downloads,logs,done,firmware,tools} "$Q2_BOOT_DIR"/{host,dtb}
+  case "$W" in *[[:space:]]*) die "the folder name must not contain spaces: $W";; esac
+  if [ ! -f "$W/done/disk" ] && [ "$(df -Pk "$W" | awk 'NR==2 {print int($4/1048576)}')" -lt 40 ]; then die "about 40 GB of free space is needed in $W (or set Q2_HOME)"; fi
+  exec 9> "$W/.lock"; flock -n 9 || die "quest2.sh is already running"
+  step_tools; step_port; step_kernel; step_module; step_stage1; step_bundle; step_disk; step_network
+}
+
+start_vr() {
+  say "Starting SteamVR (about a minute)"
+  linux_up || die "SteamOS is not running on the headset"
+  run_linux 'systemctl start q2-desktop q2-vr; sleep 3; q2vr start' 8 >/dev/null
+  local i; for i in $(seq 1 24); do
+    run_linux 'printf "__VR_%s__\n" $(pgrep -c vrcompositor)' 2 2>/dev/null | grep -qE '__VR_[1-9]' && { note "SteamVR is running. Put the headset on."; return 0; }
+    [ "$i" = 12 ] && run_linux 'systemctl restart q2-vr; sleep 3; q2vr start' 6 >/dev/null     # a start request is sometimes dropped
+    sleep 3
+  done
+  die "SteamVR did not start. Try '$0 vr' again, or look around with '$0 shell'"
+}
+
+main() {  # a function, so that the whole script is read before anything runs
+case "${1:-all}" in
+  all)   if [ -d "$Q2_BOOT_DIR/host" ] && linux_up; then note "SteamOS is already running"; start_vr; exit 0; fi
+         mkdir -p "$W"/{firmware,logs,done}; command -v adb >/dev/null || step_tools
+         check_headset
+         pkill -f 'nbd_server\.py' || true; pkill -f 'kmsg_udp_recv\.py' || true     # the headset is in Quest OS, so nothing uses servers left from last time
+         setup; check_headset     # again: the first setup takes long, and the headset may have restarted meanwhile
+         say "Booting SteamOS"; bash "$Q2_BOOT_DIR/boot_quest2.sh" --go 9>&- ; start_vr
+         note "Shell: $0 shell     Shut down: $0 stop" ;;
+  setup) setup; say "Everything is built. Connect the headset and run: $0" ;;
+  test)  mkdir -p "$W"/{firmware,logs,done}; command -v adb >/dev/null || step_tools; check_headset; setup; bash "$Q2_BOOT_DIR/boot_quest2.sh" 9>&- ;;
+  vr)    start_vr ;;
+  shell) exec telnet $HEAD 2323 ;;
+  stop)  if linux_up; then
+           say "Shutting the headset down"
+           run_linux 'q2vr stop; sleep 5; systemctl stop q2-ctltrack q2-camd; sync; printf "__DOWN_%s__\n" OK; systemctl poweroff' 20 >/dev/null || true
+           for i in $(seq 1 60); do ping -c1 -W1 $HEAD >/dev/null 2>&1 || break; sleep 2; done
+         fi
+         ping -c1 -W1 $HEAD >/dev/null 2>&1 && die "the headset is still on the network; its disk stays connected. Try again in a minute"
+         pkill -f 'nbd_server\.py' || true; pkill -f 'kmsg_udp_recv\.py' || true
+         note "The headset is off and the servers are stopped." ;;
+  step)  mkdir -p "$W"/{src,build,downloads,logs,done,firmware,tools} "$Q2_BOOT_DIR"/{host,dtb}; "step_$2" ;;     # for development: one build step
+  -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command '$1' (see $0 --help)" ;;
+esac
+}
+main "$@"; exit

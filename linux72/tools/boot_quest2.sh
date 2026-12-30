@@ -1,7 +1,7 @@
 #!/bin/bash
 # boot_quest2.sh - bring the Quest 2 from Horizon OS into SteamOS (Linux 7.2) with one command.
 #
-#   1. Power the headset on (Horizon boots), trigger Singularity root as usual, wake the headset (put it on or cover the proximity sensor).
+#   1. Power the headset on (Horizon boots), get root, wake the headset (put it on or cover the proximity sensor).
 #   2. ./boot_quest2.sh          prepare only: verify the bundle, check root + display, push files, DRY-RUN the memory claim (no jump)
 #      ./boot_quest2.sh --go     the same, then the real jump, Stage 1 -> NBD root -> Stage 2, and wait for the services
 #
@@ -9,8 +9,8 @@
 # quest_kexec.ko, the five boot-<base>-fan.dtb (made by make_claim_dtbs.sh from the kernel's kexec DTB), kxc.sh, helper scripts, MANIFEST.sha256.
 # The SteamOS root is /mnt/HDD/q2steamos/disk.img (served over NBD); all rootfs changes live there.
 #
-# NOT TESTED END TO END as a script: each command mirrors the procedure that was run by hand (Horizon prep + kxc.sh from HANDOFF.md/NOTES.md,
-# Stage 1 -> Stage 2 handoff from the 2026-11-25 session). Any failed check stops the script before the jump.
+# Called by quest2.sh, which also builds the bundle and the disk.
+# Any failed check stops the script before the jump.
 # Hard rules (HANDOFF.md): never touch enp34s0 / "Wired connection 1"; never write to the headset's UFS; the daemons bind only to 10.42.0.1;
 # never edit disk.img while nbd_server.py runs; always stage2_verified=1 shutdown_dsps=1 watchdog_recovery=1 preserve_watchdog=1 execute=1 (kxc.sh does).
 set -u
@@ -20,7 +20,7 @@ GO=0; [ "${1:-}" = "--go" ] && GO=1
 TN="python3 -I $B/host/tn.py"
 step() { printf '\n== %s\n' "$*"; }
 die()  { printf '\nSTOPPED: %s\n' "$*" >&2; exit 1; }
-rsu()  { adb shell "su -c '$1'" 2>&1; }            # run as root on Horizon (Singularity root via su)
+rsu()  { adb shell "su -c '$1'" 2>&1; }            # run as root on Horizon (through su)
 
 step "1/8 verify the boot bundle ($B)"
 [ -d "$B" ] || die "no boot bundle at $B"
@@ -30,7 +30,7 @@ echo "bundle OK: $(ls "$B/dtb" | wc -l) device trees, Image $(stat -c %s "$B/Ima
 step "2/8 headset connected over adb, and root"
 command -v adb >/dev/null || die "adb not installed"
 adb devices | grep -q 'device$' || die "no adb device (is Horizon booted? is the headset on USB?)"
-rsu id | grep -q 'uid=0' || die "no root on Horizon: trigger Singularity first (or root is only reachable via the local socket on 127.0.0.1:1234 - then run the Horizon-side steps by hand, see HANDOFF_STAGE5.md)"
+rsu id | grep -q 'uid=0' || die "no root on Horizon: get root first"
 echo "root OK"
 
 step "3/8 Horizon prep: wake display, stop DSP/tracking services, drop caches, compact memory"
@@ -79,12 +79,24 @@ step "7/8 THE JUMP: Horizon -> Linux 7.2 (kxc.sh tries each payload base until o
 # Q2_BASES="130 110" overrides the payload windows kxc.sh tries (default: 120 140, the windows known to boot; 130 hangs)
 timeout 150 adb shell "su -c 'BASES=\"${Q2_BASES:-120 140}\" STEP=${Q2_STEP:-4096} PASSES=${Q2_PASSES:-3} STOPFW=${Q2_STOPFW:-2} HARVEST=${Q2_HARVEST:-6} sh /data/local/tmp/kxc.sh $CLAIM_MB'" > /tmp/q2_kxc.out 2>&1 &
 for i in $(seq 1 90); do ping -c1 -W1 $HEAD >/dev/null 2>&1 && { echo "Stage 1 answers on $HEAD after ~${i}s"; break; }; sleep 2; done
-ping -c1 -W2 $HEAD >/dev/null 2>&1 || { tail -5 /tmp/q2_kxc.out; if grep -q "failed: -16" /tmp/q2_kxc.out 2>/dev/null && ! grep -q "base .*: .*executing\|jump" /tmp/q2_kxc.out 2>/dev/null && adb devices | grep -q "device$" && adb shell "su -c id" 2>/dev/null | grep -q uid=0; then die "no known-good payload window (120, 140) could be claimed: Horizon memory is too busy. Nothing was jumped; reboot Horizon, run Singularity, and run this script again right away."; fi; die "Stage 1 did not come up. Headset probably still in Horizon or crashed: check /sys/fs/pstore after the next Singularity, see NOTES.md"; }
+ping -c1 -W2 $HEAD >/dev/null 2>&1 || { tail -5 /tmp/q2_kxc.out; if grep -q "failed: -16" /tmp/q2_kxc.out 2>/dev/null && ! grep -q "base .*: .*executing\|jump" /tmp/q2_kxc.out 2>/dev/null && adb devices | grep -q "device$" && adb shell "su -c id" 2>/dev/null | grep -q uid=0; then die "no known-good payload window (120, 140) could be claimed: Horizon memory is too busy. Nothing was jumped; reboot Horizon, get root, and run this script again right away."; fi; die "Stage 1 did not come up. Headset probably still in Horizon or crashed: check /sys/fs/pstore after getting root again, see NOTES.md"; }
 sleep 8
 
 step "8/8 Stage 1 -> NBD root -> Stage 2"
-$TN $HEAD 23 'busybox nbd-client 10.42.0.1 10809 /dev/nbd0; sleep 2; mkdir -p /mnt/newroot; mount -t btrfs -o rw /dev/nbd0 /mnt/newroot && printf "__TAG_%s__\n" ROOTOK
-cat > /run/stage2.sh <<"EOS"
+# Stage 1's init runs /run/stage2.sh within a second of it becoming executable, so that file must only appear once the root is really mounted (otherwise
+# switch_root fails and the kernel panics). First: attach NBD and mount in the background. A btrfs log replay after an unclean shutdown can take minutes.
+$TN $HEAD 23 'busybox nbd-client 10.42.0.1 10809 /dev/nbd0
+i=0; while [ "$(cat /sys/block/nbd0/size 2>/dev/null)" = 0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+mkdir -p /mnt/newroot; rm -f /run/rootok /run/stage2.sh
+setsid sh -c "mount -t btrfs -o rw /dev/nbd0 /mnt/newroot && : > /run/rootok" > /run/mnt.log 2>&1 &' 3 >/dev/null
+ROOTOK=0; T0=$SECONDS
+while [ $((SECONDS-T0)) -lt 240 ]; do
+  $TN $HEAD 23 '[ -e /run/rootok ] && printf "__TAG_%s__\n" ROOTOK' 2 2>/dev/null | grep -q '__TAG_ROOTOK__' && { ROOTOK=1; echo "NBD root mounted after ~$((SECONDS-T0))s"; break; }
+  sleep 1
+done
+[ "$ROOTOK" = 1 ] || { $TN $HEAD 23 'cat /run/mnt.log; dmesg | tail -5' 3; die "could not mount the NBD root in Stage 1 within 4 min (is nbd_server.py running? did disk.img change? see the log above)"; }
+# Second: the root is mounted, hand over. The file is completed under another name and renamed, so init never sees half of it.
+$TN $HEAD 23 'cat > /run/stage2.tmp <<"EOS"
 #!/bin/sh
 mount --move /proc /mnt/newroot/proc
 mount --move /sys /mnt/newroot/sys
@@ -92,8 +104,10 @@ mount --move /dev /mnt/newroot/dev
 mount --move /run /mnt/newroot/run
 exec switch_root /mnt/newroot /sbin/init
 EOS
-chmod +x /run/stage2.sh' 8 | grep -q '__TAG_ROOTOK__' || die "could not mount the NBD root in Stage 1 (is nbd_server.py running? did disk.img change?)"
-for i in $(seq 1 40); do timeout 2 python3 -I -c "import socket;socket.create_connection(('$HEAD',2323),timeout=2)" 2>/dev/null && { echo "Stage 2 (SteamOS) shell on $HEAD:2323"; break; }; sleep 3; done
+chmod +x /run/stage2.tmp && mv /run/stage2.tmp /run/stage2.sh' 2 >/dev/null
+UP=0
+for i in $(seq 1 40); do timeout 2 python3 -I -c "import socket;socket.create_connection(('$HEAD',2323),timeout=2)" 2>/dev/null && { UP=1; echo "Stage 2 (SteamOS) shell on $HEAD:2323"; break; }; sleep 3; done
+[ "$UP" = 1 ] || die "the root was mounted but Stage 2 never answered on $HEAD:2323"
 sleep 50
 echo; echo "services (they start by themselves: head tracker, cameras, controller solver, Wi-Fi/Bluetooth):"
 $TN $HEAD 2323 'echo HT=$(systemctl is-active q2-headtrack) CAMD=$(systemctl is-active q2-camd) CT=$(systemctl is-active q2-ctltrack) RADIOS=$(systemctl is-active q2-radios) WLAN=$(ip -br link | grep -c wlan0) BT=$(hciconfig 2>/dev/null | grep -c "UP RUNNING")=E' 10 | grep -o 'HT=.*=E'

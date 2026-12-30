@@ -1,0 +1,141 @@
+--- a/usr/bin/q2headtrack
++++ b/usr/bin/q2headtrack
+@@ -111,7 +111,8 @@
+ def _rd(path, d):
+     try: return type(d)(open(path).read().split()[0])
+     except Exception: return d
+-CTL_PITCH = _rd('/var/lib/q2/ctl_pitch', 40.0)
++CTL_PITCH = _rd('/var/lib/q2/ctl_pitch', 0.0)      # extra aim pitch on top of the measured IMU mounting (was 40 for the Quest 1 default)
++CTL_BASE = _rd('/var/lib/q2/ctl_base', -90.0)      # Quest 2 controller IMU mounting, measured: IMU x = right, y = backward, z = down => rotx(-90) to body
+ GYRO_LSB = _rd('/var/lib/q2/ctl_gyro', 0.14)   # deg/s per LSB: 4000 dps range (desk-115 logs: 2000-dps scale read ~2.2x too slow)
+ CTL_DUMP = _rd('/var/lib/q2/ctl_dump', 12)
+ # desk-117 logs: both controllers lying the same way on a desk read gravity at (0, +0.77, +0.64) on the left and
+@@ -144,9 +145,9 @@
+                    (', gyro scale check %.2f (n=%d)' % (sorted(s.gchk)[len(s.gchk) // 2], len(s.gchk))) if s.gchk else ''))
+     def aim(s):
+         if s.q is None: return qnorm(qmul(yaw_of(HEAD['q']), rotx(-15.0)))   # no IMU (yet): straight ahead
+-        return qnorm(qmul(qmul(s.yaw, s.q), rotx(CTL_PITCH)))
++        return qnorm(qmul(qmul(s.yaw, s.q), qmul(rotx(CTL_BASE), rotx(CTL_PITCH))))
+     def align(s, why):
+-        a = qmul(s.q, rotx(CTL_PITCH))
++        a = qmul(s.q, qmul(rotx(CTL_BASE), rotx(CTL_PITCH)))
+         s.yaw = qnorm(qmul(yaw_of(HEAD['q']), qconj(yaw_of(a)))); s.aligned = True
+         log('controller %s: heading aligned with the head (%s)' % (s.name, why))
+     def imu(s, ts, acc, gyr):
+@@ -285,6 +286,40 @@
+         if i + 2 + n > len(p): return None
+         out.append((t, p[i + 2:i + 2 + n])); i += 2 + n
+     return out
++# ---- Touch controller IR-LED sync: controller register 0x28 = {u32 period_us, u32 on_time_us, s32 offset_us} (see rootfs-patches/led/patch_led.py in the port repo)
++LEDF = '/var/lib/q2/ledsync'
++LEDC = {'t': 0.0, 'cfg': None}
++def led_ok(p, o, f): return 1000 <= p <= 200000 and 1 <= o <= 2000 and abs(f) < p
++def led_cfg():
++    if time.time() - LEDC['t'] > 5.0:
++        LEDC['t'] = time.time()
++        try:
++            v = open(LEDF).read().split(); c = (int(v[0]), int(v[1]), int(v[2]))
++            LEDC['cfg'] = c if led_ok(*c) else None
++        except Exception: LEDC['cfg'] = None
++    return LEDC['cfg']
++LEDSEQ = [0]
++def led_frame(ty, cid, data=b''):
++    LEDSEQ[0] = (LEDSEQ[0] + 1) % 32
++    d = bytes([0x8f]) + struct.pack('<Q8xHxB', cid, 2400, 0x28) + data
++    return bytes([ty, 0xa0 + LEDSEQ[0], len(d)]) + d
++def led_set(c, p, o, f, why=''):
++    if not led_ok(p, o, f): log('led: refused %s' % ((p, o, f),)); return
++    os.write(cmd, led_frame(3, c.id, struct.pack('<IIi', p, o, f)))
++    log('led: %s controller: period %d us, on-time %d us, offset %d us %s' % (c.name, p, o, f, why))
++def led_get(c):
++    os.write(cmd, led_frame(2, c.id)); log('led: read of register 0x28 requested for the %s controller (answer on /dev/syncboss_control0)' % c.name)
++CTLINIT = '/var/lib/q2/ctlinit'
++CTLREGS = {0x06: 0x8f, 0x28: 0x8f, 0x97: 0xe2, 0x9b: 0xe2}      # controller register -> MCU register Horizon uses for it
++def ctl_write(c, reg, data):
++    if reg not in CTLREGS or len(data) > 32: log('ctlreg: refused reg %02x (%d bytes)' % (reg, len(data))); return
++    LEDSEQ[0] = (LEDSEQ[0] + 1) % 32
++    d = bytes([CTLREGS[reg]]) + struct.pack('<Q8xHxB', c.id, 2400, reg) + bytes(data)
++    os.write(cmd, bytes([3, 0xa0 + LEDSEQ[0], len(d)]) + d)
++    log('ctlreg: %s controller: register %02x = %s' % (c.name, reg, bytes(data).hex()))
++def ctlinit_lines():
++    try: return [l.split() for l in open(CTLINIT).read().split('\n') if l.strip() and not l.startswith('#')]
++    except Exception: return []
+ def ctl_packet(ty, d):
+     if not CST.get('ready'): return
+     if ty in (0x90, 0x93):
+@@ -296,6 +331,17 @@
+     cid, ptype = struct.unpack_from('<QI', d, 0); reg = d[19]
+     CST['regs'][reg] = CST['regs'].get(reg, 0) + 1
+     c = ctl_get(cid, ptype); c.npk += 1
++    if reg < 2 and not FAKE:                      # LED sync: (re)apply the saved setting when a controller connects or comes back
++        _now = time.time(); _gap = _now - getattr(c, 'lastpk', 0.0); c.lastpk = _now
++        if _gap > 1.5:
++            _cfg = led_cfg()
++            if _cfg:
++                try: led_set(c, _cfg[0], _cfg[1], _cfg[2], '(saved /var/lib/q2/ledsync, controller (re)connected)')
++                except Exception as e: log('led: apply failed: %s' % e)
++        if _gap > 1.5:
++            for _w in ctlinit_lines():
++                try: ctl_write(c, int(_w[0], 16), bytes(int(x, 16) for x in _w[1:]))
++                except Exception as e: log('ctlreg: apply failed: %s' % e)
+     # dumps: the first few, the first of each new length, then one every 5 s per controller for a minute
+     now = time.time(); L = len(d); seenl = CST.setdefault('lens', set())
+     if CST['dump'] < CTL_DUMP or (L not in seenl and len(seenl) < 40) or (now - c.dumpt > 5 and CST['dump'] < CTL_DUMP + 30):
+@@ -345,7 +391,7 @@
+ def beacon():
+     CST['beacon'] = time.time()
+     try:
+-        os.write(cmd, bytes([0x85, 2, 0])); log('radio beacon mode requested (press a button on each controller to wake it)')
++        os.write(cmd, bytes([0x85, 2, 1, 1])); log('radio beacon mode requested (press a button on each controller to wake it)')
+     except Exception as e:
+         log('beacon mode: %s' % e)
+ 
+@@ -483,7 +529,7 @@
+         os.unlink(TRIG + 'next'); state['k'] = (state['k'] + 1) % len(ORIENTS); state['remap'] = True
+     # desk-208: camera commands for the SyncBoss MCU from q2camlive (root-only file in /dev/shm). One hex message per
+     # line, e.g. "2d0400" (camera stop) / "2c0000" (camera start).  Only the camera commands libsyncboss uses are passed
+-    # on: 0x2c start, 0x2d stop, 0x2a exposure/gain, 0x28 camera probe, and 0xdd (camera probe step, sent wrapped in the
++    # on: 0x2c start, 0x2d stop, 0x2e init, 0x2f deinit (all with a 4-byte LE camera mask, as libsyncboss sends them), 0x2a exposure/gain, 0x28 camera probe, and 0xdd (camera probe step, sent wrapped in the
+     # generic command 0x03). Anything else is ignored.  (desk-209)
+     if not FAKE and os.path.exists(TRIG + 'sbcam'):
+         try:
+@@ -498,14 +544,37 @@
+                     b = bytes.fromhex(ln)
+                 except ValueError:
+                     log('sbcam: bad hex %r' % ln); continue
+-                ok = len(b) >= 3 and len(b) == 3 + b[2] and (b[0] in (0x2a, 0x2c, 0x2d, 0x28) or (b[0] == 0x03 and len(b) >= 4 and b[3] == 0xdd))
++                ok = len(b) >= 3 and len(b) == 3 + b[2] and (b[0] in (0x2a, 0x2c, 0x2d, 0x28, 0x2e, 0x2f) or (b[0] == 0x03 and len(b) >= 4 and b[3] in (0xdd, 0xc7, 0x64, 0xa1, 0xa3, 0xef)))
+                 if not ok:
+                     log('sbcam: refused %s' % ln); continue
+                 try:
+                     os.write(cmd, b); log('sbcam: sent %s' % b.hex())
+                 except Exception as e:
+                     log('sbcam: write %s failed: %s' % (b.hex(), e))
+-                time.sleep(0.05)
++                time.sleep({0x2e: 1.5, 0x2d: 0.4, 0x2f: 0.4, 0x2c: 0.3}.get(b[0], 0.05))   # the MCU initialises/stops the sensors over I2C: give it time before the next command
++    # LED sync requests (root-owned file in /dev/shm): "get left|right|both" / "set left|right|both PERIOD ONTIME OFFSET"
++    if not FAKE and os.path.exists(TRIG + 'led'):
++        try:
++            st_ = os.stat(TRIG + 'led'); lines = open(TRIG + 'led').read().split('\n')
++        except Exception:
++            st_ = None; lines = []
++        try: os.unlink(TRIG + 'led')
++        except Exception: pass
++        if st_ is not None and st_.st_uid == 0:
++            for ln in lines[:8]:
++                w = ln.split()
++                if not w: continue
++                try:
++                    targets = [c for c in CTLS.values() if w[1] == 'both' or c.name == w[1]]
++                    if not targets: log('led: no %s controller connected' % w[1]); continue
++                    if w[0] == 'get':
++                        for c in targets: led_get(c)
++                    elif w[0] == 'set':
++                        for c in targets: led_set(c, int(w[2]), int(w[3]), int(w[4]), '(request)')
++                    elif w[0] == 'reg':
++                        for c in targets: ctl_write(c, int(w[2], 16), bytes(int(x, 16) for x in w[3:]))
++                    else: log('led: unknown request %r' % ln)
++                except Exception as e: log('led: bad request %r: %s' % (ln, e))
+ def axes_str(m):   # head X,Y,Z as signed IMU axes, same notation as the Quest 1 port's QUEST1_IMU_AXES ("-y,-x,-z")
+     def one(v):
+         i = max(range(3), key=lambda j: abs(v[j])); return ('-' if v[i] < 0 else '') + 'xyz'[i]
