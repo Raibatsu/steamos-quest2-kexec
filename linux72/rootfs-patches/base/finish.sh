@@ -14,6 +14,8 @@ for d in usr/local/bin/busybox usr/bin/busybox-q2 usr/bin/q2busybox usr/lib/q2/b
 install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2offbutton,q2swap} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
 # SteamVR menus in high quality: the port's default (1, low) makes them blurry, and high costs only 0.3 ms of GPU time per frame
 mkdir -p "$R/var/lib/q2"; [ -e "$R/var/lib/q2/overlayq" ] || echo 3 > "$R/var/lib/q2/overlayq"
+# 72 Hz gives the GPU 13.9 ms per frame, which leaves room for a sharper picture: 1620x1736 per eye instead of 1440x1542 costs about 0.6 ms
+[ -e "$R/var/lib/q2/vrhz" ] || echo 72 > "$R/var/lib/q2/vrhz"; [ -e "$R/var/lib/q2/vrscale" ] || echo 1.27 > "$R/var/lib/q2/vrscale"
 
 install -D -m 644 "$P/base/files/50-q2-volume.conf" "$R/etc/wireplumber/wireplumber.conf.d/50-q2-volume.conf"
 

@@ -15,6 +15,12 @@ if [ -e /sys/bus/pci/devices/0000:01:00.0 ] && [ -e /lib/firmware/ath11k/QCA6390
     echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind 2>&1 && L "Wi-Fi re-probed" || L "Wi-Fi bind failed"
   else L "Wi-Fi already up"; fi
 else L "Wi-Fi: no PCIe device or no firmware"; fi
+# The chip reports another hardware address on every start, and Steam ties a saved network to the address it was saved with, so it would never
+# reconnect. Untie them; "stable" gives each network one address that stays the same.
+for u in $(nmcli -t -f UUID,TYPE con show 2>/dev/null | sed -n 's/:802-11-wireless$//p'); do
+  [ -n "$(nmcli -g 802-11-wireless.mac-address con show "$u")" ] || continue
+  nmcli con modify "$u" 802-11-wireless.mac-address "" 802-11-wireless.cloned-mac-address stable && L "Wi-Fi: saved network works with the new address"
+done
 d=$(ls /sys/bus/serial/devices 2>/dev/null | grep -- '-' | head -1)
 if [ -n "$d" ]; then
   if ! grep -q 'setup on UART is completed' /dev/null 2>/dev/null && ! hciconfig hci0 2>/dev/null | grep -q "BD Address: 02:"; then
