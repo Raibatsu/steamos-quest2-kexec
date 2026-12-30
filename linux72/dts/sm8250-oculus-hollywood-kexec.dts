@@ -183,12 +183,15 @@
  * QCA6390 Wi-Fi and Bluetooth (Horizon: qcom,cnss-qca6390 + bt_qca6390). Pins from Horizon's device tree:
  * WLAN_EN gpio20, BT_EN gpio21, PCIe0 PERST gpio79 (mainline's pcie0 default), BT on QUP SE6 UART (uart6).
  * Supplies: S6A 0.95 V (aon/dig), S4A 1.8 V (io), S5A 1.9 V (rfa1/pcie), S8C 1.35 V (rfa2/pcie).
- * S5A, S6A and S8C are left out on purpose: they keep the settings Quest OS gave them, and Wi-Fi and Bluetooth work that way.
- * As Linux regulators they ask for new voltages at boot; with them in, Meta's tracker crashed its DSP or froze the headset.
+ * S5A, S6A and S8C are not Linux regulators here on purpose: they stay on as Quest OS left them (1940, 1012 and 1350 mV). With them as
+ * regulators and Wi-Fi running, the compute DSP crashed when Meta's tracker started. Not understood; either one alone is fine.
+ * All three nodes are marked start-late: q2radios starts them, after the tracker.
  */
 / {
 	qca6390-pmu {
 		compatible = "qcom,qca6390-pmu";
+		status = "disabled";
+		oculus,start-late;
 
 		pinctrl-names = "default";
 		pinctrl-0 = <&bt_en_state>, <&wlan_en_state>;
@@ -243,11 +246,13 @@
 };
 
 &pcie0 {
-	status = "okay";
+	status = "disabled";
+	oculus,start-late;
 };
 
 &pcie0_phy {
-	status = "okay";
+	status = "disabled";
+	oculus,start-late;
 	vdda-phy-supply = <&vreg_l5a_0p88>;
 	vdda-pll-supply = <&vreg_l9a_1p2>;
 };
@@ -381,12 +386,15 @@
  * (Quest OS: qcom,msm-mi2s-rx-lines = 2, tx-lines = 1), 48 kHz S16, the DSP is the clock master.
  * Which board revision this is (cm710x_p1_1_* in Quest OS's DT) decides the pins: LDO enable gpio147, reset gpio148, package select gpio144.
  */
+/* Sound hardware marked start-late: running at boot, it makes the Wi-Fi chip refuse its firmware. See drivers/q2late.c and q2audio. */
 &gpi_dma1 {
-	status = "okay";
+	status = "disabled";
+	oculus,start-late;
 };
 
 &qupv3_id_1 {
-	status = "okay";
+	status = "disabled";
+	oculus,start-late;
 };
 
 &tlmm {
@@ -531,7 +539,8 @@
 };
 
 &spi2 {
-	status = "okay";
+	status = "disabled";
+	oculus,start-late;
 
 	cm710x-spi@0 {
 		compatible = "C-Media,cm710x-spi";
@@ -573,7 +582,8 @@
 	model = "Quest2";
 	pinctrl-names = "default";
 	pinctrl-0 = <&pri_mi2s_default>;
-	status = "okay";
+	status = "disabled";
+	oculus,start-late;
 
 	mm1-dai-link {
 		link-name = "MultiMedia1";

@@ -10,6 +10,8 @@ C=0
 set_() { amixer -q -c $C cset name="$1" "$2" 2>/dev/null || echo "q2audio: control '$1' not found" >&2; }
 case "$1" in
   start)
+    # not at boot: see drivers/q2late.c
+    for n in /soc@0/geniqup@9c0000/spi@988000 /soc@0/dma-controller@a00000 /soc@0/geniqup@ac0000 /sound; do [ -e /sys/kernel/q2late/start ] && echo $n > /sys/kernel/q2late/start; done
     echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
     i=0; while [ $i -lt 40 ]; do grep -q Quest2 /proc/asound/cards 2>/dev/null && { echo "card Quest2 is up"; exit 0; }; sleep 1; i=$((i+1)); done
     echo "q2audio: the Quest2 card did not appear (is /lib/firmware/qcom/sm8250/hollywood/adsp.mdt there?)" >&2; exit 1 ;;

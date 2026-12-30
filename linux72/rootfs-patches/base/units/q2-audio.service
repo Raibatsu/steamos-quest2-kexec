@@ -1,6 +1,7 @@
 [Unit]
 Description=Quest 2 audio: start the ADSP and bring up the codecs
-After=local-fs.target
+# not before Wi-Fi: see q2late in the device tree
+After=local-fs.target q2-radios.service
 ConditionPathExists=/usr/bin/q2audio
 ConditionPathExists=/lib/firmware/qcom/sm8250/hollywood/adsp.mdt
 
