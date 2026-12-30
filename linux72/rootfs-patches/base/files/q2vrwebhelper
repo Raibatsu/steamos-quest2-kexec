@@ -1,0 +1,19 @@
+#!/bin/sh
+# q2vrwebhelper - runs SteamVR's vrwebhelper (the program behind the VR menu) on a small hidden gamescope screen.
+# The desktop's Xvfb has no OpenGL here (no Mesa in the image has a software renderer), and without it vrwebhelper quits
+# with "Window could not be created! GLX is not supported": the menu never opens. gamescope's Xwayland draws on the GPU.
+# Installed in place of vrwebhelper; the original is next to it as vrwebhelper.q2real.
+G=/opt/q2gpu; X=/tmp/q2menu-x; BIN=/tmp/q2menu-gs; R="$(dirname "$(readlink -f "$0")")/vrwebhelper.q2real"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+exec 9>/tmp/q2menu.lock; flock -w 15 9
+D=$(cat $X 2>/dev/null)
+if [ -z "$D" ] || ! pgrep -u "$(id -u)" -f "^$BIN " >/dev/null || [ ! -S "/tmp/.X11-unix/X${D#:}" ]; then
+  rm -f $X; cp /usr/bin/gamescope $BIN && chmod 755 $BIN    # a copy without file capabilities, or it ignores the paths below
+  env -u LD_PRELOAD -u Q2VR_LAYER LD_LIBRARY_PATH=$G/lib LIBGL_DRIVERS_PATH=$G/lib/dri __EGL_VENDOR_LIBRARY_DIRS=$G/share/glvnd/egl_vendor.d \
+    VK_ICD_FILENAMES=$G/share/vulkan/icd.d/freedreno_icd.aarch64.json \
+    setsid $BIN --backend headless -W 640 -H 480 -r 5 -- sh -c "echo \$DISPLAY > $X; exec sleep infinity" >/tmp/q2menu-gs.log 2>&1 9>&- &
+  n=0; while [ $n -lt 40 ] && [ ! -s $X ]; do sleep 0.25; n=$((n+1)); done; D=$(cat $X 2>/dev/null)
+fi
+flock -u 9; exec 9>&-
+[ -n "$D" ] && export DISPLAY="$D"
+exec "$R" "$@"

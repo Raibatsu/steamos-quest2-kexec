@@ -4,13 +4,16 @@
 #   ./quest2.sh          do everything that is still missing, boot SteamOS, start SteamVR
 #   ./quest2.sh setup    only download and build (the headset is not needed)
 #   ./quest2.sh test     rehearse the boot: copies the files and checks the memory, stays in Quest OS
+#   ./quest2.sh install  copy SteamOS to the headset's internal storage, as one 16 GB file next to your Quest data, and start it from there
+#                        (from then on ./quest2.sh starts that copy; ./quest2.sh pc starts the one on this PC)
+#   ./quest2.sh app      after install: put an app on the headset that starts SteamOS without the PC
 #   ./quest2.sh vr       start SteamVR (SteamOS is already running)
 #   ./quest2.sh shell    open a root shell on the headset
 #   ./quest2.sh stop     shut the headset down cleanly and stop the servers on this PC
 #
 # Everything is kept in ~/quest2 (change it with Q2_HOME=/some/folder). Finished steps are skipped the next time; a step runs again when its files in
 # this repository change. The SteamOS disk is only created once, so what you install on it stays. On the headset only temporary files in
-# /data/local/tmp are written.
+# /data/local/tmp are written, and with "install" the file /data/q2linux/steamos.img.
 set -euo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); L72=$REPO/linux72
 W=${Q2_HOME:-$HOME/quest2}
@@ -22,7 +25,7 @@ export GIT_TERMINAL_PROMPT=0
 # exact versions of everything that is downloaded
 LINUX_URL=https://github.com/overpressure/linux;                     LINUX_REV=a47ef53148a9bcf3e46156bfd15cfaad4b5058cd
 PORT_URL=https://github.com/URFAVF3MBOY/quest2-steamos
-PORT_KERNEL_REV=cab4f8b                  # kernel layer and camera tools
+PORT_KERNEL_REV=cdda29c                  # kernel layer and camera tools
 PORT_INIT_REV=6af9f8f                    # boot script the disk preparation is generated from
 HORIZON_URL=https://github.com/facebookincubator/oculus-linux-kernel;     HORIZON_REV=6bde5fc06b252c97761bc0963dd13c1abcf377ab
 BUSYBOX_URL=https://busybox.net/downloads/busybox-1.36.1.tar.bz2;         BUSYBOX_SHA=b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314
@@ -85,7 +88,7 @@ step_port() { # programs of the quest2-steamos project: its published boot image
 }
 
 step_kernel() {
-  local k; k=$(key linux72/dts linux72/drivers linux72/patches linux72/hollywood-kexec.config linux72/tools/apply_upstream_layer.sh)$LINUX_REV
+  local k; k=$(key linux72/dts linux72/drivers linux72/patches linux72/hollywood-kexec.config linux72/tools/apply_upstream_layer.sh)$LINUX_REV$PORT_KERNEL_REV
   fresh kernel "$k" && return 0
   say "Building Linux 7.2 (the longest step)"
   local S=$W/src/linux O=$W/build/linux Q=arch/arm64/boot/dts/qcom; rm -f "$W/logs/kernel.log"
@@ -93,6 +96,7 @@ step_kernel() {
   quiet kernel bash "$L72/tools/apply_upstream_layer.sh" "$S" "$W/src/port-$PORT_KERNEL_REV"
   quiet kernel git apply "$L72/patches/kexec-over-upstream.patch"
   quiet kernel git apply "$L72/patches/audio-charger-kbuild.patch"
+  quiet kernel git apply "$L72/patches/cdsp-bus-vote.patch"
   cp "$L72"/dts/* $Q/
   cp "$L72/hollywood-kexec.config" arch/arm64/configs/
   cp "$L72/drivers/panel-oculus-hollywood-jdi.c" drivers/gpu/drm/panel/
@@ -136,7 +140,7 @@ step_module() {
 }
 
 step_stage1() { # busybox, the small ARM tools and the RAM disk
-  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2camlive-mask-init.patch)$BUSYBOX_SHA$(headset_files)
+  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch)$BUSYBOX_SHA$(headset_files)
   fresh stage1 "$k" && return 0
   say "Building the start-up RAM disk and tools"; rm -f "$W/logs/stage1.log"
   local BB=$W/build/busybox T=$W/tools S=$W/build/stage1 C=$W/build/q2cam p
@@ -148,31 +152,44 @@ step_stage1() { # busybox, the small ARM tools and the RAM disk
   quiet stage1 make -C "$BB" -j"$JOBS" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- busybox
   install -m 755 "$BB/busybox" "$T/busybox"
   quiet stage1 aarch64-linux-gnu-gcc -O2 -static -o "$T/q2kexec" "$L72/tools/q2kexec.c"
+  for p in q2dm q2pin; do quiet stage1 aarch64-linux-gnu-gcc -O2 -static -o "$T/$p" "$L72/tools/$p.c"; done
   mkdir -p "$C/image/src"; cp -r "$W/src/port-$PORT_KERNEL_REV/image/src/q2cam" "$C/image/src/"
   quiet stage1 patch -d "$C" -p1 -i "$L72/tools/q2camlive-mask-init.patch"
   for p in q2camlive_main:q2camlive q2blobs:q2blobs q2ctltrack:q2ctltrack; do
     quiet stage1 env -C "$C/image" aarch64-linux-gnu-gcc -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -nostdinc \
       -isystem "$(aarch64-linux-gnu-gcc -print-file-name=include)" -Isrc/q2cam/inc -Isrc/q2cam -w -o "$T/${p##*:}" "src/q2cam/${p%%:*}.c"
   done
-  cp "$T/busybox" "$T/q2kexec" "$S/bin/"; cp "$W"/ramdisk/usr/share/q2fw/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"
+  cp "$T/busybox" "$T/q2kexec" "$T/q2dm" "$S/bin/"; cp "$W"/ramdisk/usr/share/q2fw/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"
   if [ -d "$W/firmware/headset" ]; then     # better: the versions this headset came with
     cp "$W"/firmware/headset/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"; cp "$W"/firmware/headset/a650_zap.* "$S/lib/firmware/qcom/sm8250/hollywood/"
   fi
   install -m 755 "$L72/stage1/init" "$S/init"
   echo 'root::0:0:root:/root:/bin/sh' > "$S/etc/passwd"; echo 'root:x:0:' > "$S/etc/group"
   (cd "$S" && find . | LC_ALL=C sort | cpio -o -H newc --owner=0:0 --quiet | gzip -9n) > "$Q2_BOOT_DIR/initramfs-linux72.cpio.gz"
-  cp "$T/q2kexec" "$Q2_BOOT_DIR/"; finished stage1 "$k"
+  # second archive with one file, /rootmap: an empty 64 KiB slot at a 4 KiB boundary that boot_quest2.sh fills in on the headset (see q2map.h)
+  python3 -I - "$Q2_BOOT_DIR/initramfs-linux72.cpio.gz" "$Q2_BOOT_DIR/rootmap.slot" <<'PY'
+import sys
+def entry(name, data, mode):
+    n = name.encode() + b"\0"
+    h = b"070701" + b"".join(b"%08x" % v for v in (1, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(n), 0)) + n
+    return h + b"\0" * (-len(h) % 4) + data + b"\0" * (-len(data) % 4)
+f = open(sys.argv[1], "r+b"); size = f.seek(0, 2); head = len(entry("rootmap", b"", 0))
+f.write(b"\0" * (-(size + head) % 4096)); slot = f.tell() + head
+f.write(entry("rootmap", bytes(65536), 0o100600) + entry("TRAILER!!!", b"", 0))
+open(sys.argv[2], "w").write(str(slot // 4096))
+PY
+  cp "$T/q2kexec" "$T/q2pin" "$Q2_BOOT_DIR/"; finished stage1 "$k"
 }
 
 step_bundle() {
-  local k; k=$(cat "$Q2_BOOT_DIR"/{Image-linux72,initramfs-linux72.cpio.gz,quest_kexec.ko,q2kexec} | sha256sum | cut -c1-16)$(key linux72/tools linux72/host)
+  local k; k=$(cat "$Q2_BOOT_DIR"/{Image-linux72,initramfs-linux72.cpio.gz,quest_kexec.ko,q2kexec,q2pin} | sha256sum | cut -c1-16)$(key linux72/tools linux72/host)
   fresh bundle "$k" && return 0
   say "Putting the boot files together"
   cp "$L72"/tools/{boot_quest2.sh,kexec_l2l.sh,kxc.sh,make_claim_dtbs.sh} "$Q2_BOOT_DIR/"
   cp "$L72"/host/{nbd_server,kmsg_udp_recv,tn}.py "$L72/tools/make_q2kexec_dtb.py" "$Q2_BOOT_DIR/host/"
   cd "$Q2_BOOT_DIR"; rm -rf dtb
   BASES="120 130 140" quiet bundle bash make_claim_dtbs.sh sm8250-oculus-hollywood-kexec.dtb Image-linux72 initramfs-linux72.cpio.gz dtb fan
-  sha256sum Image-linux72 initramfs-linux72.cpio.gz quest_kexec.ko q2kexec sm8250-oculus-hollywood-kexec.dtb kxc.sh dtb/*.dtb > MANIFEST.sha256
+  sha256sum Image-linux72 initramfs-linux72.cpio.gz quest_kexec.ko q2kexec q2pin rootmap.slot sm8250-oculus-hollywood-kexec.dtb kxc.sh dtb/*.dtb > MANIFEST.sha256
   cd "$W"; finished bundle "$k"
 }
 
@@ -239,6 +256,43 @@ check_headset() {
 
 step_headset() { check_headset; }
 
+step_app() { # a small Android app, built with Google's command line tools
+  local k t miss=0; k=$(key app); fresh app "$k" && return 0
+  for t in javac keytool unzip; do command -v $t >/dev/null || miss=1; done
+  if [ $miss = 1 ]; then
+    say "Installing Java"
+    if command -v pacman >/dev/null; then sudo pacman -S --needed jdk-openjdk unzip; elif command -v apt-get >/dev/null; then sudo apt-get install default-jdk-headless unzip
+    else die "please install a Java development kit (javac, keytool) and unzip, then run this again"; fi || die "Java was not installed"
+  fi
+  say "Building the headset app"; rm -f "$W/logs/app.log"
+  download https://dl.google.com/android/repository/build-tools_r35_linux.zip "$W/downloads/build-tools.zip" bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88
+  download https://dl.google.com/android/repository/platform-34-ext7_r03.zip "$W/downloads/platform.zip" 16fdb74c55e59ae3ef52def135aec713508467bd56d7dabcd8c9be31fa8b20f3
+  if [ ! -e "$W/build/sdk/.complete" ]; then
+    rm -rf "$W/build/sdk"; mkdir -p "$W/build/sdk"
+    for t in build-tools platform; do quiet app unzip -qo "$W/downloads/$t.zip" -d "$W/build/sdk"; done; touch "$W/build/sdk/.complete"
+  fi
+  quiet app bash "$REPO/app/build.sh" "$W/build/sdk" "$W/app-key.jks" "$W/SteamOS.apk"; finished app "$k"
+}
+
+install_app() { # the boot files go next to the SteamOS file, where only root can change them
+  say "Installing the app on the headset"
+  local S=$W/build/app-files R=/data/q2linux; rm -rf "$S"; mkdir -p "$S"
+  cp "$Q2_BOOT_DIR"/{Image-linux72,initramfs-linux72.cpio.gz,rootmap.slot,quest_kexec.ko,q2pin,kxc.sh} "$Q2_BOOT_DIR"/dtb/boot-*-fan.dtb "$REPO/app/headset/start.sh" "$S/"
+  (cd "$S" && sha256sum -- * > MANIFEST.sha256)
+  on_headset "[ -f $R/steamos.img ] && echo YES" | grep -q YES || die "SteamOS is not on the headset yet. Run '$0 install' first"
+  on_headset 'rm -rf /data/local/tmp/q2app' || true; adb push "$S" /data/local/tmp/q2app >/dev/null || die "could not copy the boot files"
+  on_headset "rm -rf $R/boot.new && cp -r /data/local/tmp/q2app $R/boot.new && rm -rf /data/local/tmp/q2app && chown -R root:root $R/boot.new && chmod 700 $R/boot.new $R/boot.new/q2pin && cd $R/boot.new && sha256sum -c MANIFEST.sha256 >/dev/null && rm -rf $R/boot && mv $R/boot.new $R/boot && sync && echo COPIED" | grep -q COPIED || die "the boot files were not copied correctly"
+  adb install -r "$W/SteamOS.apk" >/dev/null || die "the app could not be installed"
+  on_headset "sh $R/boot/start.sh check" | sed 's/^/   /'
+}
+
+make_image() { # the pinned file on the headset; q2pin refuses to touch an existing one and always leaves 4 GB free
+  adb push "$Q2_BOOT_DIR/q2pin" /data/local/tmp/q2pin >/dev/null; on_headset 'chmod 755 /data/local/tmp/q2pin; mkdir -p /data/q2linux; chmod 700 /data/q2linux'
+  if on_headset '[ -e /data/q2linux/steamos.img ] && echo YES' | grep -q YES; then note "using the SteamOS file that is already on the headset"; return 0; fi
+  say "Creating a 16 GB file on the headset (about a minute)"
+  adb shell "su -c '/data/local/tmp/q2pin create /data/q2linux/steamos.img 16384 >/dev/null && echo CREATED'" | tee "$W/logs/image.log" | grep -q CREATED || { cat "$W/logs/image.log"; die "the file could not be created on the headset"; }
+}
+
 linux_up() { timeout 3 python3 -I -c "import socket; socket.create_connection(('$HEAD', 2323), timeout=2)" 2>/dev/null; }
 run_linux() { python3 -I "$Q2_BOOT_DIR/host/tn.py" $HEAD 2323 "$1" "$2"; }
 
@@ -248,23 +302,39 @@ setup() {
   case "$W" in *[[:space:]]*) die "the folder name must not contain spaces: $W";; esac
   if [ ! -f "$W/done/disk" ] && [ "$(df -Pk "$W" | awk 'NR==2 {print int($4/1048576)}')" -lt 40 ]; then die "about 40 GB of free space is needed in $W (or set Q2_HOME)"; fi
   exec 9> "$W/.lock"; flock -n 9 || die "quest2.sh is already running"
-  step_tools; step_port; step_kernel; step_module; step_stage1; step_bundle; step_disk; step_network
+  step_tools; step_port; step_kernel; step_module; step_stage1; step_bundle; [ "$Q2_ROOT" = internal ] || step_disk; step_network
 }
 
 start_vr() {
-  say "Starting SteamVR (about a minute)"
+  say "Starting SteamVR (one to two minutes)"
   linux_up || die "SteamOS is not running on the headset"
   run_linux 'systemctl start q2-desktop q2-vr; sleep 3; q2vr start' 8 >/dev/null
-  local i; for i in $(seq 1 24); do
+  local i; for i in $(seq 1 45); do
     run_linux 'printf "__VR_%s__\n" $(pgrep -c vrcompositor)' 2 2>/dev/null | grep -qE '__VR_[1-9]' && { note "SteamVR is running. Put the headset on."; return 0; }
-    [ "$i" = 12 ] && run_linux 'systemctl restart q2-vr; sleep 3; q2vr start' 6 >/dev/null     # a start request is sometimes dropped
+    [ "$i" = 24 ] && run_linux 'systemctl restart q2-vr; sleep 3; q2vr start' 6 >/dev/null     # not earlier: q2vrd itself waits up to 60 s before it launches SteamVR
     sleep 3
   done
   die "SteamVR did not start. Try '$0 vr' again, or look around with '$0 shell'"
 }
 
+# where SteamOS runs from: the headset once "install" has finished there, otherwise this PC
+if [ -z "${Q2_ROOT:-}" ]; then if [ -e "$W/done/internal" ]; then Q2_ROOT=internal; else Q2_ROOT=pc; fi; fi
+export Q2_ROOT
 main() {  # a function, so that the whole script is read before anything runs
 case "${1:-all}" in
+  pc)    Q2_ROOT=pc main all ;;
+  install)
+         linux_up && die "SteamOS is running. Shut it down first with '$0 stop', then start Quest OS and get root"
+         export Q2_ROOT=pc; mkdir -p "$W"/{firmware,logs,done}; command -v adb >/dev/null || step_tools
+         check_headset; pkill -f 'nbd_server\.py' || true; pkill -f 'kmsg_udp_recv\.py' || true
+         setup; check_headset; make_image; rm -f "$W/done/internal"
+         say "Copying SteamOS to the headset"; Q2_ROOT=install bash "$Q2_BOOT_DIR/boot_quest2.sh" --go 9>&- ; touch "$W/done/internal"
+         pkill -f 'nbd_server\.py' || true; start_vr
+         note "SteamOS now runs from the headset's internal storage. From now on '$0' starts this copy." ;;
+  app)   linux_up && die "SteamOS is running. Shut it down, start Quest OS and get root first"
+         export Q2_ROOT=internal; mkdir -p "$W"/{firmware,logs,done}; command -v adb >/dev/null || step_tools
+         check_headset; setup; step_app; install_app
+         note "In the headset, open the app 'SteamOS' (App Library, Unknown Sources). It needs root, so allow it if you are asked." ;;
   all)   if [ -d "$Q2_BOOT_DIR/host" ] && linux_up; then note "SteamOS is already running"; start_vr; exit 0; fi
          mkdir -p "$W"/{firmware,logs,done}; command -v adb >/dev/null || step_tools
          check_headset
@@ -285,7 +355,7 @@ case "${1:-all}" in
          pkill -f 'nbd_server\.py' || true; pkill -f 'kmsg_udp_recv\.py' || true
          note "The headset is off and the servers are stopped." ;;
   step)  mkdir -p "$W"/{src,build,downloads,logs,done,firmware,tools} "$Q2_BOOT_DIR"/{host,dtb}; "step_$2" ;;     # for development: one build step
-  -h|--help|help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (see $0 --help)" ;;
 esac
 }

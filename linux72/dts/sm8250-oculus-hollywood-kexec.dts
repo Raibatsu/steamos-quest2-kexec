@@ -655,3 +655,12 @@
 		};
 	};
 };
+
+/*
+ * The compute DSP reaches memory through the compute bus and the apps SMMU. Quest OS votes for that bus whenever the DSP's
+ * mappings are in use; here nothing else does, and once the boot-time votes are dropped the DSP's first access hangs the chip.
+ */
+&cdsp {
+	interconnects = <&compute_noc MASTER_NPU 0 &mc_virt SLAVE_EBI_CH0 0>;
+	oculus,keep-bus-vote;
+};

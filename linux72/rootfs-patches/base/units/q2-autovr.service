@@ -1,0 +1,10 @@
+[Unit]
+Description=Quest 2: start SteamVR when running from internal storage
+After=q2-headtrack.service q2-camd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/q2autovr
+
+[Install]
+WantedBy=multi-user.target

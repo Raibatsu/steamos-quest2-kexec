@@ -11,13 +11,15 @@ rm -f "$R"/usr/bin/*.orig "$R"/usr/bin/*.rej
 
 install -m 755 "$B"/q2camlive "$B"/q2blobs "$B"/q2ctltrack "$B"/q2kexec "$R/usr/bin/"
 for d in usr/local/bin/busybox usr/bin/busybox-q2 usr/bin/q2busybox usr/lib/q2/busybox; do install -D -m 755 "$B/busybox" "$R/$d"; done
-install -m 755 "$P"/base/files/q2kmsg-udp "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
+install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2offbutton} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
+
+install -D -m 644 "$P/base/files/50-q2-volume.conf" "$R/etc/wireplumber/wireplumber.conf.d/50-q2-volume.conf"
 
 mkdir -p "$U/multi-user.target.wants" "$U/sysinit.target.wants"
 for f in "$P"/base/units/*.service "$P"/camera/*.service "$P"/radios/*.service; do rm -f "$U/${f##*/}"; install -m 644 "$f" "$U/"; done
-for u in audio camae camd ctltrack radios telnet usb0 kmsgudp acm-shell buttons headtrack; do ln -sfn "../q2-$u.service" "$U/multi-user.target.wants/q2-$u.service"; done
+for u in audio camae camd ctltrack radios telnet usb0 kmsgudp acm-shell buttons headtrack autovr offbutton; do ln -sfn "../q2-$u.service" "$U/multi-user.target.wants/q2-$u.service"; done
 for u in usb0 kmsgudp acm-shell; do ln -sfn "../q2-$u.service" "$U/sysinit.target.wants/q2-$u.service"; done
-rm -f "$U"/multi-user.target.wants/q2-{vr,desktop}.service    # started on request: quest2.sh vr
+rm -f "$U"/multi-user.target.wants/q2-{vr,desktop}.service    # started by quest2.sh or q2-autovr
 
 # the root disk is on the USB network: nothing may reconfigure usb0
 mkdir -p "$R/etc/systemd/network" "$R/etc/sysctl.d"
@@ -48,5 +50,13 @@ if [ -d "$F/headset" ]; then
   install -m 644 "$F"/headset/a650_{sqe.fw,gmu.bin} "$R/usr/lib/firmware/qcom/"
   install -m 644 "$F/headset/CM710X.bin" "$R/usr/lib/firmware/"
 else echo "note: no audio firmware from the headset yet"; fi
+# SteamVR's menu program needs OpenGL, which the desktop's Xvfb lacks: run it on a small hidden gamescope screen (see files/q2vrwebhelper)
+W=$R/opt/steamvr/bin/vrwebhelper/linuxarm64
+if [ -f "$W/vrwebhelper" ]; then
+  [ "$(head -c 4 "$W/vrwebhelper" | od -An -tx1 | tr -d ' ')" != 7f454c46 ] || mv -f "$W/vrwebhelper" "$W/vrwebhelper.q2real"
+  install -m755 "$P/base/files/q2vrwebhelper" "$W/vrwebhelper"
+fi
+# starting Steam ends leftover gamescope screens: only its own, not the menu's
+sed -i 's|pgrep -u "$U" -x gamescope-wl|pgrep -u "$U" -f "^/tmp/q2gamescope-vr "|' "$R/usr/bin/q2steam"
 for l in bin lib sbin; do [ -L "$R/$l" ] || { echo "/$l is no longer a link to /usr: this disk would not start"; exit 1; }; done
 echo "root filesystem ready"

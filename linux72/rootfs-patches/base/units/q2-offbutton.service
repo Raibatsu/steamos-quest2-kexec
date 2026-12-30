@@ -1,0 +1,10 @@
+[Unit]
+Description=Quest 2: hold the power button for 3 seconds to shut down
+
+[Service]
+ExecStart=/usr/bin/q2offbutton
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

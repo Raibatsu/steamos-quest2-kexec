@@ -5,7 +5,7 @@
 # Needs in /data/local/tmp: quest_kexec.ko, Image-linux72, initramfs-*.cpio.gz, boot-<base>-<suffix>.dtb
 # Horizon prep (see NOTES.md): wake display (mWakefulness=Awake AND mScreenState=ON), am kill-all,
 # drop_caches + compact_memory. claim_step_kb=4096 + claim_relax=1 gave the most RAM (~3.7 GB of 6 GB).
-cd /data/local/tmp
+cd /data/local/tmp    # the module accepts files from here only
 MB=${1:-4608}; SUF=${3:-fan}
 COMMON="image=/data/local/tmp/Image-linux72 initrd=/data/local/tmp/initramfs-probe.cpio.gz stage2_verified=1 claim_mb=$MB claim_step_kb=${STEP:-4096} claim_passes=${PASSES:-1} harvest_min_order=${HARVEST:-6} claim_relax=1"
 if [ "$2" = dry ]; then
@@ -31,6 +31,7 @@ fi
 # and reboots Horizon, costing a new root session; the others are untested. Default = the known-good windows only; if both are busy (-16) this stops and the caller reports it
 # (reboot Horizon and jump straight away). Pass BASES="150 160 ..." (Q2_BASES for boot_quest2.sh) to test other windows.
 for pb in ${BASES:-120 140}; do
+  sync    # the jump leaves /data mounted, like a power cut
   insmod ./quest_kexec.ko $COMMON dtb=/data/local/tmp/boot-$pb-$SUF.dtb payload_base=0x${pb}000000 shutdown_dsps=1 watchdog_recovery=1 preserve_watchdog=1 execute=1 2>&1
   echo "base $pb: $(dmesg | grep quest_kexec | tail -1)"
   sleep 3
