@@ -267,7 +267,7 @@ The old `0x28` probe and `0xdd` set_metadata_mode steps are not needed. `tools/q
 Verified through the live tracker: 2643 images in 15 s, controllers kept streaming. The earlier notes below (command rejections) describe the old, incomplete sequence.
 
 **Slot 3 fixed (2026-11-25):** `sm8250-oculus-hollywood.dts` had the clock pin-mux states of sensors 1 and 3 swapped (sensor1 pinctrl gpio97 + gpio request 95; sensor3 pinctrl gpio95 + request 97), so
-sensor 3's gpio97 request collided with sensor 1's mux (`pin-97 EINVAL`). `patches/camera-sensor-pinctrl.patch` swaps them (apply_upstream_layer.sh applies it). All four sensors now stream ~59.8 fps (3512 images in 15 s, mask `0f000000`).
+sensor 3's gpio97 request collided with sensor 1's mux (`pin-97 EINVAL`). Swapping them fixed it (first as our own patch; the quest2-steamos version used now has the fix). All four sensors now stream ~59.8 fps (3512 images in 15 s, mask `0f000000`).
 
 Still open: turning frames into tracking (`q2blobs`/`q2ctltrack`, or Meta's tracker).
 

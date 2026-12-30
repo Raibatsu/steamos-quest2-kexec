@@ -1,6 +1,8 @@
 # SteamOS on a locked Meta Quest 2 (Linux 7.2 via kexec)
 
-Run mainline Linux 7.2, SteamOS and SteamVR on a retail Quest 2 **without unlocking the bootloader and without flashing anything**. A kernel module loaded from a rooted Quest OS ("Horizon") replaces the running kernel in RAM. Reboot the headset and you are back in normal Quest OS.
+Run mainline Linux 7.2, SteamOS and SteamVR on a retail Quest 2 **without unlocking the bootloader and without flashing anything**. A kernel module loaded from a rooted Quest OS ("Horizon") replaces the running kernel in RAM. Restart the headset and you are back in normal Quest OS.
+
+SteamOS can run from a disk file on your PC, or from one large file on the headset's own storage, next to your Quest data. With that file you can start it from an app, without a PC.
 
 > [!WARNING]
 > This is an experimental project. Failed attempts normally end in a reboot to Quest OS, but you use it at your own risk.
@@ -20,61 +22,93 @@ cd steamos-quest2-kexec
 
 That one command installs the tools it needs, downloads and builds everything, boots SteamOS and starts SteamVR. The first run takes a while, mostly for the downloads (about 5 GB). After that it goes straight to booting.
 
+### Put SteamOS on the headset
+
+Once the quick start works, you can move SteamOS to the headset. Shut SteamOS down with `./quest2.sh stop`, start Quest OS and get root, then:
+
+```bash
+./quest2.sh install   # copies SteamOS to the headset (a 64 GB file) and starts it from there
+```
+
+After the next restart of the headset, with root again:
+
+```bash
+./quest2.sh app       # installs the app "SteamOS", which starts it without the PC
+```
+
+Open the app from the App Library, under Unknown Sources, and allow root if you are asked. **Start SteamOS within the first minutes after a restart of Quest OS.** Later, Quest OS often uses the memory Linux needs, and the start stops with error `-16`. SteamVR and Steam then open by themselves after about two minutes. To shut down without a PC, hold the power button for 3 seconds.
+
+If the headset has less space free, the file gets smaller by itself. `Q2_DISK_GB=32 ./quest2.sh install` chooses a size. `install` was tested on an existing setup; a complete run from an empty folder has not been repeated since.
+
+### All commands
+
 | Command | What it does |
 | :--- | :--- |
-| `./quest2.sh` | Build whatever is missing, boot SteamOS, start SteamVR |
+| `./quest2.sh` | Build whatever is missing, boot SteamOS, start SteamVR. After `install`, it starts the copy on the headset |
 | `./quest2.sh setup` | Only download and build; the headset is not needed |
 | `./quest2.sh test` | Rehearse the boot without leaving Quest OS |
+| `./quest2.sh install` | Copy SteamOS to the headset's storage and start it from there |
+| `./quest2.sh app` | After `install`: put the app on the headset that starts SteamOS without the PC |
+| `./quest2.sh grow` | Make an existing SteamOS file on the headset 64 GB (or `Q2_DISK_GB`) large; everything in it stays |
+| `./quest2.sh pc` | Start the copy on the PC, even after `install` |
 | `./quest2.sh vr` | Start SteamVR again |
-| `./quest2.sh hz 90` | Refresh rate of the screen: 72 (the default), 90 or 120. Restarts SteamVR |
-| `./quest2.sh sharpen 50` | Sharpen the picture, from 0 (off) to 100. Takes effect within seconds |
+| `./quest2.sh hz 72` | Refresh rate of the screen: 72 (the default), 90 or 120. Restarts SteamVR |
+| `./quest2.sh sharpen 50` | Sharpen the picture, from 0 (off, the default) to 100. Takes effect within seconds |
 | `./quest2.sh shell` | Open a root shell on the headset |
-| `./quest2.sh stop` | Shut down cleanly. Always use this rather than pulling the cable |
+| `./quest2.sh stop` | Shut down cleanly. Use this rather than pulling the cable |
 
 **Contents:** [What works](#what-works) · [How it works](#how-it-works) · [What you need](#what-you-need) · [Safety rules](#safety-rules) · [What the script does](#what-the-script-does) · [Troubleshooting](#troubleshooting) · [Working on the code](#working-on-the-code)
 
 ## What works
 
-Status: 2026-12-30. `quest2.sh` was run from Quest OS to SteamVR on a real headset.
+Status: 2026-12-30, tested on one headset. Steam's menu works in VR, but **games do not start yet**.
 
 | Part | Status |
 | :--- | :--- |
-| Boot from Quest OS into Linux and SteamOS | ✅ The SteamOS disk stays on your PC, so the headset must stay **connected by USB** |
-| Display and SteamVR | ✅ About 80 frames/s on the panel, no freezes in soaks of 6 to 9 minutes; long sessions are untested |
-| GPU, all 8 CPU cores, fan, headset buttons | ✅ |
-| Head tracking, four tracking cameras | ✅ |
-| Touch controllers | ✅ Buttons, sticks and rotation |
-| Controller position from the cameras | 🔄 Tracked 35-41 % of the time with the controllers held still in front of the headset; otherwise position is estimated |
-| Speakers | ✅ Start at a moderate volume; change it with `q2audio speaker 0-87` in the headset shell |
-| Headset charging and battery level | ✅ Charging works; the battery percentage is inaccurate |
+| Boot from Quest OS into SteamOS | ✅ From the PC, or from the app on the headset. A start sometimes fails and the headset goes back to Quest OS; try again |
+| SteamOS on the headset's storage, without a PC | ✅ |
+| SteamVR and Steam's menu | ✅ About 53 frames/s in Steam's menu at 72 Hz |
+| Games | ❌ The first one tried (Celeste) closes after about 30 seconds. Cause unknown |
+| Refresh rate | ✅ 72 and 90 Hz. 🔄 120 Hz is built with Quest OS' own screen settings, but not tried yet |
+| GPU, all 8 CPU cores, fan | ✅ |
+| Head and controller tracking | ✅ Position and rotation, by Meta's own tracker, which runs from the headset's own system partitions |
+| Lens distance | 🔄 The position of the lenses is not read yet, so you may see double. The volume buttons currently change the eye distance (58, 63 or 68 mm match the three lens positions) |
+| Speakers | 🔄 They work, but are too quiet even at full volume |
+| Volume and power buttons | 🔄 Volume does not work yet (see above). Holding power for 3 seconds shuts down |
+| Wi-Fi | ✅ Reconnects by itself after a restart |
 | Bluetooth | ✅ Starts; pairing is untested |
-| Wi-Fi | ❌ Worked in early tests, but its firmware now fails to load (`MHI did not load image over BHI`) |
-| Memory available to Linux | About 3.9 GB of the headset's 6 GB |
+| Charging and battery level | ✅ Charging works; the battery percentage is inaccurate |
+| Memory | About 3.7 GB of the headset's 6 GB, plus compressed memory and a swap file. 🔄 Another 0.7 GB is prepared but switched off, because it is not proven on the headset |
+| Sleep | ❌ |
 | Microphone | ❌ |
-| Running without a PC | ❌ No workable way to store SteamOS on the headset has been found |
 
 ## How it works
 
 ```text
-Quest OS (rooted) ──quest_kexec.ko──▶ Stage 1 ──USB network──▶ Stage 2
-Android, 4.19 kernel                  Linux 7.2 + tiny         SteamOS, running from
-                                      shell, all in RAM        disk.img on your PC
+Quest OS (rooted) ──quest_kexec.ko──▶ Stage 1 ─────────────▶ Stage 2
+Android, 4.19 kernel                  Linux 7.2 + tiny       SteamOS, from the headset's
+                                      shell, all in RAM      storage or from your PC
 ```
 
 1. `quest_kexec.ko` reserves free memory from Quest OS, copies in the new kernel and jumps to it.
-2. **Stage 1** is a minimal system that brings up a network over the USB cable. The headset is `10.42.0.2` and your PC is `10.42.0.1`.
-3. **Stage 2** is SteamOS. The headset mounts it from your PC over that network, using NBD (network block device).
+2. **Stage 1** is a minimal system in memory. It finds the SteamOS disk and brings up a network over the USB cable, if one is connected. The headset is `10.42.0.2` and your PC is `10.42.0.1`.
+3. **Stage 2** is SteamOS:
+   - **On the headset**, it lives in one file, `/data/q2linux/steamos.img`. Quest OS fixes that file in place and hands Linux the list of its blocks. Linux writes only to those blocks, and checks a seal at the end of the file before using it.
+   - **On the PC**, it is `disk.img`, which the headset mounts over the USB network with NBD (network block device).
 
 ## What you need
 
 - **A Quest 2 with root on Quest OS.** `adb shell "su -c id"` must print `uid=0`. How to get there is up to you; this project does not cover it.
 - **Kernel `4.19.325-cip128-st12` on the headset** (firmware build `52242990024200150`). `adb shell uname -r` shows yours. The script checks this and stops on any other version.
 - **A Linux PC** (x86_64) with NetworkManager, sudo and 40 GB of free space. Arch-based systems are tested. Debian and Ubuntu should work, but are untested. On other systems the script lists the tools to install.
+- **For SteamOS on the headset:** 74 GB of free space there for the normal 64 GB file; with less, the file is smaller (at least 16 GB).
 - **A USB data cable.**
 
 ## Safety rules
 
-- **Never flash, format or repartition the headset's internal storage.** Nothing here needs it.
+- **Never flash, format or repartition the headset's internal storage.** Nothing here needs it: `install` only creates an ordinary file.
+- **Do not move, edit or restore `/data/q2linux/steamos.img`.** Linux relies on its exact place on the storage. Use `./quest2.sh grow` to enlarge it.
+- **Never run Meta's `hotplugd` under Linux.** It can update the firmware of the controller chip.
 - **Never edit or mount `disk.img` on the PC while the headset is using it.** That corrupts the file system.
 - **Never publish** device logs, serial numbers, device trees dumped from your headset, or firmware files.
 - The PC servers have **no password or encryption**. They listen only on `10.42.0.1`; keep it that way.
@@ -93,9 +127,11 @@ Everything goes into `~/quest2`; set `Q2_HOME` to use another folder. Each step 
 | 6. Set up the USB network | A NetworkManager profile named `quest2-usb`. Your internet connection is not touched |
 | 7. Boot | Copies the files to the headset's temporary folder, reserves memory, switches to Linux 7.2 and starts SteamVR |
 
+`install` then also creates the file on the headset and copies the SteamOS disk into it. `app` builds the app and puts the boot files next to that file.
+
 All downloads are pinned to exact versions, and downloaded files are checked against known checksums.
 
-The SteamOS disk, `~/quest2/disk.img`, is created only once, so what you install on it stays. To start over, run `./quest2.sh stop`, delete that file and run the script again.
+The SteamOS disk, `~/quest2/disk.img`, is created only once, so what you install on it stays. The same goes for the file on the headset. To start over with the disk on the PC, run `./quest2.sh stop`, delete that file and run the script again.
 
 To do things by hand, read [`quest2.sh`](quest2.sh) (one function per step) and [`BOOT_NEXT_TIME.md`](BOOT_NEXT_TIME.md).
 
@@ -113,6 +149,8 @@ Logs are in `~/quest2/logs`, and the headset's kernel log is `~/quest2/headset-k
 | `Stage 1 did not come up` | Check that `ip addr` on the PC shows `10.42.0.1`. If the headset went back to Quest OS, save `/sys/fs/pstore` as root; it may hold the crash log |
 | `could not mount the NBD root` | Read `/tmp/q2_nbd_server.log`. A firewall may be blocking TCP port 10809 on the USB network |
 | `SteamVR did not start` | Run `./quest2.sh vr` again |
+| The picture goes dark and Quest OS starts again | The start failed. Get root and try again soon after the restart |
+| SteamOS hangs | Hold the power button for about 10 seconds. The headset restarts into Quest OS |
 
 ## Working on the code
 
@@ -132,7 +170,8 @@ The kernel source is in `src/linux` and its build folder is `build/linux`. The s
 | `loader/` | `quest_kexec.ko`, the module that jumps out of Quest OS |
 | `linux72/dts/`, `drivers/`, `patches/`, `*.config` | Linux 7.2 changes for the Quest 2 |
 | `linux72/stage1/`, `linux72/host/` | Stage 1 `init`, and the servers that run on the PC |
-| `linux72/rootfs-patches/` | Changes to SteamOS: cameras, audio, radios, controller lights, lens alignment |
+| `linux72/rootfs-patches/` | Changes to SteamOS: tracking, cameras, audio, radios, lens alignment |
+| `app/` | The Android app that starts SteamOS from the headset |
 | `linux72/tools/` | Boot scripts, tests and hardware probes |
 | `backends/`, `patches/`, `HANDOFF_STAGE5.md` | Earlier work, including the 4.19 test kernel |
 
@@ -142,7 +181,7 @@ The kernel source is in `src/linux` and its build folder is `build/linux`. The s
 | [`BOOT_NEXT_TIME.md`](BOOT_NEXT_TIME.md) | Booting by hand, step by step |
 | [`DEVLOG.md`](DEVLOG.md) | The full history, including what failed |
 
-**Good places to help:** controller tracking, the microphone, volume control, and starting SteamVR automatically.
+**Good places to help:** starting games, performance, reading the lens position, louder speakers, sleep, and the microphone.
 
 <details>
 <summary><b>Technical background: why kexec was hard on this headset</b></summary>
