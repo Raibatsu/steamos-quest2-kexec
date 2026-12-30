@@ -11,7 +11,8 @@ rm -f "$R"/usr/bin/*.orig "$R"/usr/bin/*.rej
 
 install -m 755 "$B"/q2camlive "$B"/q2blobs "$B"/q2ctltrack "$B"/q2kexec "$R/usr/bin/"
 for d in usr/local/bin/busybox usr/bin/busybox-q2 usr/bin/q2busybox usr/lib/q2/busybox; do install -D -m 755 "$B/busybox" "$R/$d"; done
-install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2offbutton,q2swap} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
+install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2picture,q2offbutton,q2swap} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
+install -m 755 "$B/libq2vrdisplay.so" "$R/usr/share/q2vr/"    # with sharpening (q2picture)
 # SteamVR menus in high quality: the port's default (1, low) makes them blurry, and high costs only 0.3 ms of GPU time per frame
 mkdir -p "$R/var/lib/q2"; [ -e "$R/var/lib/q2/overlayq" ] || echo 3 > "$R/var/lib/q2/overlayq"
 # 72 Hz gives the GPU 13.9 ms per frame, which leaves room for a sharper picture: 1620x1736 per eye instead of 1440x1542 costs about 0.6 ms

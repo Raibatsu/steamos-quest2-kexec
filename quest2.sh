@@ -10,6 +10,8 @@
 #   ./quest2.sh grow     make that file 64 GB (or Q2_DISK_GB) large; everything in SteamOS stays
 #   ./quest2.sh app      after install: put an app on the headset that starts SteamOS without the PC
 #   ./quest2.sh vr       start SteamVR (SteamOS is already running)
+#   ./quest2.sh hz 90    refresh rate of the screen: 72 (the default, the most time per picture), 90 or 120; restarts SteamVR
+#   ./quest2.sh sharpen 50   sharpen the picture, 0 (off) to 100
 #   ./quest2.sh shell    open a root shell on the headset
 #   ./quest2.sh stop     shut the headset down cleanly and stop the servers on this PC
 #
@@ -31,6 +33,7 @@ PORT_URL=https://github.com/URFAVF3MBOY/quest2-steamos
 PORT_KERNEL_REV=cdda29c                  # kernel layer and camera tools
 PORT_INIT_REV=6af9f8f                    # boot script the disk preparation is generated from
 HORIZON_URL=https://github.com/facebookincubator/oculus-linux-kernel;     HORIZON_REV=6bde5fc06b252c97761bc0963dd13c1abcf377ab
+VULKAN_URL=https://github.com/KhronosGroup/Vulkan-Headers;                VULKAN_REV=b379292b2ab6df5771ba9870d53cf8b2c9295daf
 BUSYBOX_URL=https://busybox.net/downloads/busybox-1.36.1.tar.bz2;         BUSYBOX_SHA=b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314
 PORT_IMG_URL=$PORT_URL/releases/download/v0.1/boot_steamos.img;           PORT_IMG_SHA=9a36770c9292afd9a415ec1bba084bfcf58b3026f61bef573f9c539b89fce137
 VALVE_URL=https://steamdeck-images.steamos.cloud/vr/20260921.6090922/deckard-20260921.6090922-0.5.0.raucb
@@ -64,14 +67,14 @@ source_tree() { # DIR URL REVISION: a clean checkout of exactly that revision
 # ---------------------------------------------------------------- build steps
 step_tools() {
   local miss=() c
-  for c in git make gcc bc bison flex cpio dtc fdtput python3 curl patch clang ld.lld llvm-nm aarch64-linux-gnu-gcc unsquashfs btrfs unshare adb nmcli telnet perl; do command -v $c >/dev/null || miss+=($c); done
+  for c in git make gcc bc bison flex cpio dtc fdtput python3 curl patch clang ld.lld llvm-nm glslangValidator aarch64-linux-gnu-gcc unsquashfs btrfs unshare adb nmcli telnet perl; do command -v $c >/dev/null || miss+=($c); done
   echo '#include <openssl/opensslv.h>' | gcc -E - >/dev/null 2>&1 || miss+=(openssl-headers)
   echo '#include <libelf.h>' | gcc -E - >/dev/null 2>&1 || miss+=(libelf-headers)
   python3 -c 'from compression import zstd' 2>/dev/null || python3 -c 'import zstandard' 2>/dev/null || miss+=(python-zstandard)
   [ ${#miss[@]} = 0 ] && return 0
   say "Installing missing tools: ${miss[*]}"
-  if command -v pacman >/dev/null; then sudo pacman -S --needed base-devel git bc cpio dtc python python-zstandard openssl libelf perl curl patch clang lld llvm aarch64-linux-gnu-gcc squashfs-tools btrfs-progs android-tools networkmanager inetutils
-  elif command -v apt-get >/dev/null; then sudo apt-get update && sudo apt-get install build-essential git bc bison flex cpio device-tree-compiler python3 python3-zstandard libssl-dev libelf-dev perl curl patch clang lld llvm gcc-aarch64-linux-gnu libc6-dev-arm64-cross squashfs-tools btrfs-progs adb network-manager telnet
+  if command -v pacman >/dev/null; then sudo pacman -S --needed base-devel git bc cpio dtc python python-zstandard openssl libelf perl curl patch clang lld llvm glslang aarch64-linux-gnu-gcc squashfs-tools btrfs-progs android-tools networkmanager inetutils
+  elif command -v apt-get >/dev/null; then sudo apt-get update && sudo apt-get install build-essential git bc bison flex cpio device-tree-compiler python3 python3-zstandard libssl-dev libelf-dev perl curl patch clang lld llvm glslang-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross squashfs-tools btrfs-progs adb network-manager telnet
   else die "please install these with your package manager, then run this again: ${miss[*]}"; fi || die "the tools were not installed"
   hash -r; for c in "${miss[@]}"; do case $c in *-headers|python-*) ;; *) command -v "$c" >/dev/null || die "$c is still missing";; esac; done
 }
@@ -144,7 +147,7 @@ step_module() {
 }
 
 step_stage1() { # busybox, the small ARM tools and the RAM disk
-  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c)$BUSYBOX_SHA$(headset_files)
+  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c linux72/patches/steamvr-layer-sharpen.patch)$BUSYBOX_SHA$(headset_files)
   fresh stage1 "$k" && return 0
   say "Building the start-up RAM disk and tools"; rm -f "$W/logs/stage1.log"
   local BB=$W/build/busybox T=$W/tools S=$W/build/stage1 C=$W/build/q2cam p
@@ -169,6 +172,13 @@ step_stage1() { # busybox, the small ARM tools and the RAM disk
   quiet stage1 "${A[@]}" -shared -fPIC -Wl,-soname,libq2island.so -o "$T/libq2island.so" "$P/shim.c" "$I/stub/libc.so" "$I/stub/libdl.so"
   quiet stage1 "${A[@]}" -fPIE -pie -Wl,-z,now -Wl,--dynamic-linker=/system/bin/linker64 -o "$T/q2islandhost" "$P/host.c" "$I/stub/libc.so" "$I/stub/libdl.so"
   quiet stage1 clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-builtin -fno-math-errno -fno-stack-protector -fuse-ld=lld -Wl,-z,noexecstack -o "$T/q2metapose" "$I/metapose.c"
+  # the display layer for SteamVR, with sharpening added
+  local V=$W/build/layer; rm -rf "$V"; cp -r "$W/src/port-$PORT_KERNEL_REV/image/src/layer" "$V"; quiet stage1 patch -d "$V" -p1 -i "$L72/patches/steamvr-layer-sharpen.patch"
+  source_tree "$W/src/vulkan-headers" "$VULKAN_URL" "$VULKAN_REV"
+  quiet stage1 glslangValidator -V --target-env vulkan1.1 --vn q2warp_spv -o "$V/q2warp_spv.h" "$V/q2warp.comp"
+  A=(clang --target=aarch64-linux-gnu -O2 -mno-outline-atomics -fPIC -shared -nostdlib -ffreestanding -fno-stack-protector -fvisibility=hidden -fuse-ld=lld -Wl,-s)
+  quiet stage1 "${A[@]}" -Wl,-soname,libc.so.6 -o "$V/libc.so.6" "$V/libcstub.c"
+  quiet stage1 "${A[@]}" -I"$W/src/vulkan-headers/include" -Wl,-soname,libq2vrdisplay.so -o "$T/libq2vrdisplay.so" "$V/q2vrdisplay.c" "$V/libc.so.6"
   cp "$T/busybox" "$T/q2kexec" "$T/q2dm" "$S/bin/"; cp "$W"/ramdisk/usr/share/q2fw/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"
   if [ -d "$W/firmware/headset" ]; then     # better: the versions this headset came with
     cp "$W"/firmware/headset/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"; cp "$W"/firmware/headset/a650_zap.* "$S/lib/firmware/qcom/sm8250/hollywood/"
@@ -370,6 +380,8 @@ case "${1:-all}" in
   setup) setup; say "Everything is built. Connect the headset and run: $0" ;;
   test)  mkdir -p "$W"/{firmware,logs,done}; command -v adb >/dev/null || step_tools; check_headset; setup; bash "$Q2_BOOT_DIR/boot_quest2.sh" 9>&- ;;
   vr)    start_vr ;;
+  hz|sharpen) linux_up || die "SteamOS is not running"; case "${2:-}" in ""|*[!0-9]*) die "give a number, for example: $0 hz 90, or $0 sharpen 50" ;; esac
+         run_linux "q2picture $1 $2" 4 | tr -d '\r' | grep -E '^(refresh|sharp|choose|restart)' ;;
   shell) exec telnet $HEAD 2323 ;;
   stop)  if linux_up; then
            say "Shutting the headset down"
@@ -380,7 +392,7 @@ case "${1:-all}" in
          pkill -f 'nbd_server\.py' || true; pkill -f 'kmsg_udp_recv\.py' || true
          note "The headset is off and the servers are stopped." ;;
   step)  mkdir -p "$W"/{src,build,downloads,logs,done,firmware,tools} "$Q2_BOOT_DIR"/{host,dtb}; "step_$2" ;;     # for development: one build step
-  -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (see $0 --help)" ;;
 esac
 }

@@ -1,10 +1,39 @@
 --- a/usr/bin/q2vrtest
 +++ b/usr/bin/q2vrtest
-@@ -380,6 +380,7 @@
+@@ -298,13 +298,13 @@
+ # the parameter here (/var/lib/q2/dfpsppm) only matters for a kernel that recomputes on switch.
+ DPPM=$(cat /var/lib/q2/dfpsppm 2>/dev/null | tr -cd 0-9-); DPPM=${DPPM:-0}   # desk-408: 0 - the clock is nominal (q2vblank: 90.0013 Hz); the 72.507 was q2blit's drifting estimate
+ [ -w /sys/module/msm_drm/parameters/q2_dfps_ppm ] && echo "$DPPM" > /sys/module/msm_drm/parameters/q2_dfps_ppm
+-if [ "$VRHZ" = 72 ]; then
++if [ "$VRHZ" = 72 ] || [ "$VRHZ" = 120 ]; then
+   [ -w /sys/module/msm_drm/parameters/q2_dfps_ppm ] && [ "$PANELHZ" = 90 ] && q2kms hz 90 >/dev/null 2>&1   # a new ppm applies at the next switch down
+-  if R=$(q2kms hz 72 2>&1); then PANELHZ=72; L "panel: 72 Hz ($R), dfps trim ${DPPM} ppm"
+-  else VRHZ=90; L "panel: 72 Hz asked for, but q2kmsd could not switch ($R) - staying at 90 Hz"; fi
++  if R=$(q2kms hz $VRHZ 2>&1); then PANELHZ=$VRHZ; L "panel: $VRHZ Hz ($R), dfps trim ${DPPM} ppm"
++  else L "panel: $VRHZ Hz asked for, but q2kmsd could not switch ($R) - staying at 90 Hz"; VRHZ=90; fi
+ elif [ -S /run/q2kms-ctl.sock ]; then q2kms hz 90 >/dev/null 2>&1; fi
+ export Q2VR_PANEL_HZ=$PANELHZ
+-PDEF=22; [ -e /run/q2kms.ready ] && { PDEF=27; [ "$PANELHZ" = 72 ] && PDEF=32; }   # desk-371: zero-copy with the 13 ms vsync lead: tick -> on the panel 24 ms at 90 Hz; desk-378: one refresh is 13.9 ms at 72 Hz; desk-379: 15 ms lead -> 26 ms -> 27; desk-382: 72 Hz measured 31 ms -> 32
++PDEF=22; [ -e /run/q2kms.ready ] && { PDEF=27; [ "$PANELHZ" = 72 ] && PDEF=32; [ "$PANELHZ" = 120 ] && PDEF=24; }   # desk-371: zero-copy with the 13 ms vsync lead: tick -> on the panel 24 ms at 90 Hz; desk-378: one refresh is 13.9 ms at 72 Hz; desk-379: 15 ms lead -> 26 ms -> 27; desk-382: 72 Hz measured 31 ms -> 32
+ PHOTON=$(cat /var/lib/q2/photonms 2>/dev/null | tr -cd 0-9); PHOTON=${PHOTON:-$PDEF}   # desk-140: 16 -> 22 ms (layer copy + panel copy + scan-out measured ~20 ms); Ctrl+Alt+P cycles
+ # real-time scheduling for the compositor (it asks for priority 80 and was refused) and for the panel copy
+ mkdir -p /etc/security/limits.d; printf '%s - rtprio 95\n%s - nice -20\n' $U $U > /etc/security/limits.d/90-q2vr.conf
+@@ -378,8 +378,9 @@
+ # desk-367: late reprojection (timewarp) in the display layer; /var/lib/q2/tw: 0 (default) = the transfer copy (1.45 ms
+ # of GPU a frame; it stalled to ~9 fps only under Facet), 2 = plain shader copy (exact pixels, ~2.0 ms), 1 = timewarp
  # (render pose held per tick, re-aimed at the newest pose; resamples the finished picture)
- export Q2VR_TW=$(cat /var/lib/q2/tw 2>/dev/null | tr -cd 0-9 | grep . || echo 0)
+-export Q2VR_TW=$(cat /var/lib/q2/tw 2>/dev/null | tr -cd 0-9 | grep . || echo 0)
++export Q2VR_TW=$(cat /var/lib/q2/tw 2>/dev/null | tr -cd 0-9 | grep . || echo 2)   # 2: copy with the shader that can sharpen
  ${TUPRIO:+export TU_KGSL_PRIO=$TUPRIO}
 +export Q2VR_LENSADJ=$(awk 'NR==1{printf "%.1f", $1+0}' /var/lib/q2/lensadj 2>/dev/null || echo 0)
  export Q2VR_EYESWAP=$EYESWAP Q2VR_IPDPOS=$IPDPOS Q2VR_OLDLENS=$OLDLENS Q2VR_HZ=$VRHZ Q2VR_PHOTON_MS=$PHOTON Q2VR_CTLTYPE="$CTLTYPE" Q2VR_CTLPROFILE="$CTLPROF" Q2VR_CTLCOMP="$CTLCOMP" Q2VR_CTLMODEL="$CTLMODEL"
  # desk-410: SteamVR's thread watchdogs abort vrserver / vrcompositor when a thread stalls ~5 s.  With an Android game
  # near the memory limit, a reclaim stall tripped them ("Failed Watchdog timeout in thread Web ... Aborting", then
+@@ -462,6 +463,6 @@
+   exec env Q2VR_LEVEL=$NL "$0" "$ORIGT"
+ fi
+ [ "$T" -ge 60 ] && { [ "$LVL" -ge 2 ] && rm -f /var/lib/q2/vrlevel2 || echo $LVL > /var/lib/q2/vrlevel2; }   # this level ran: remember it (level 2 is never kept)
+-[ "$PANELHZ" = 72 ] && q2kms hz 90 >/dev/null 2>&1 && L "panel: back to 90 Hz"   # desk-377, desk-382
++[ "$PANELHZ" != 90 ] && q2kms hz 90 >/dev/null 2>&1 && L "panel: back to 90 Hz"   # desk-377, desk-382
+ echo stopped > $S/state; rm -f $S/pid $S/stop
+ L "done"

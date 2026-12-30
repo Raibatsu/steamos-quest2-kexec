@@ -9,8 +9,8 @@ ConditionPathExists=/lib/firmware/qcom/sm8250/hollywood/adsp.mdt
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/q2audio start
-# the codec starts at full volume (87), which is painfully loud
-ExecStartPost=/usr/bin/q2audio speaker 40
+# what it leaves running waits for PipeWire
+KillMode=process
 
 [Install]
 WantedBy=multi-user.target

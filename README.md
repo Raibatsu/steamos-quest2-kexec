@@ -26,6 +26,8 @@ That one command installs the tools it needs, downloads and builds everything, b
 | `./quest2.sh setup` | Only download and build; the headset is not needed |
 | `./quest2.sh test` | Rehearse the boot without leaving Quest OS |
 | `./quest2.sh vr` | Start SteamVR again |
+| `./quest2.sh hz 90` | Refresh rate of the screen: 72 (the default), 90 or 120. Restarts SteamVR |
+| `./quest2.sh sharpen 50` | Sharpen the picture, from 0 (off) to 100. Takes effect within seconds |
 | `./quest2.sh shell` | Open a root shell on the headset |
 | `./quest2.sh stop` | Shut down cleanly. Always use this rather than pulling the cable |
 

@@ -1,0 +1,23 @@
+#!/bin/bash
+# q2picture                 show the settings
+# q2picture hz 72|90|120    refresh rate of the screen (restarts SteamVR)
+# q2picture sharpen 0..100  sharpen the picture (0 = off; takes effect within a few seconds)
+D=/var/lib/q2
+get() { local v; v=$(cat "$D/$1" 2>/dev/null); echo "${v:-$2}"; }
+[ "$(id -u)" = 0 ] || [ $# = 0 ] || exec sudo "$0" "$@"
+case "${1:-}" in
+  "") echo "refresh rate: $(get vrhz 72) Hz"; echo "sharpening: $(get sharpen 0) of 100" ;;
+  hz) case "${2:-}" in 72|90|120) ;; *) echo "choose 72, 90 or 120"; exit 2 ;; esac
+      echo "$2" > $D/vrhz; echo "refresh rate: $2 Hz"
+      [ "$(q2vr status)" = running ] || exit 0
+      echo "restarting SteamVR, this takes about a minute"
+      systemctl is-active -q q2-picture || systemd-run -q --collect --unit=q2-picture "$0" restart ;;
+  restart)  # Steam goes first: SteamVR crashes when an old Steam is still connected to it
+      timeout 20 q2steam stop; q2vr stop
+      for i in $(seq 20); do pgrep -x 'vrcompositor|vrserver|steam' >/dev/null || break; sleep 1; done
+      rm -f /tmp/q2vr/stop; systemctl restart --no-block q2-autovr ;;
+  sharpen) case "${2:-}" in ''|*[!0-9]*) echo "choose 0 to 100"; exit 2 ;; esac
+      [ "$2" -le 100 ] || { echo "choose 0 to 100"; exit 2; }
+      echo "$2" > $D/sharpen; echo "sharpening: $2 of 100" ;;
+  *) sed -n '2,4s/^# //p' "$0"; exit 2 ;;
+esac

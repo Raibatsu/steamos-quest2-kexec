@@ -16,6 +16,9 @@
 #include <linux/regulator/consumer.h>
 
 #include <drm/display/drm_dsc.h>
+#include <drm/drm_atomic.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -33,6 +36,8 @@ struct hollywood_panel {
 	struct backlight_device *bl;
 	bool boot_on;
 	bool prepared;
+	struct drm_connector *connector;
+	u32 vtotal, vfp, vbp;	/* frame timing now in use, in lines; the backlight flashes once per frame, at a line of it */
 };
 
 static inline struct hollywood_panel *to_hollywood(struct drm_panel *panel)
@@ -55,20 +60,18 @@ static const struct drm_display_mode hollywood_mode = {
 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 };
 
-/* Quest OS' own 72 Hz timing: the same line time, a longer pause between frames. Gives the GPU 13.9 ms per frame instead of 11.1 */
-static const struct drm_display_mode hollywood_mode_72 = {
-	.clock = (1920 + 112 + 24 + 88) * (3664 + 1231 + 1 + 20) * 90 / 1000,
-	.hdisplay = 1920,
-	.hsync_start = 1920 + 112,
-	.hsync_end = 1920 + 112 + 24,
-	.htotal = 1920 + 112 + 24 + 88,
-	.vdisplay = 3664,
-	.vsync_start = 3664 + 2459,
-	.vsync_end = 3664 + 2459 + 1,
-	.vtotal = 3664 + 2459 + 1 + 20,
-	.width_mm = 76,
-	.height_mm = 145,
-	.type = DRM_MODE_TYPE_DRIVER,
+/* Quest OS' other refresh rates for this panel: same clock and line time, a different pause between frames */
+#define HOLLYWOOD_MODE(vfp, vbp) {							\
+	.clock = (1920 + 112 + 24 + 88) * (3664 + 1231 + 1 + 20) * 90 / 1000,		\
+	.hdisplay = 1920, .hsync_start = 1920 + 112, .hsync_end = 1920 + 112 + 24,	\
+	.htotal = 1920 + 112 + 24 + 88,							\
+	.vdisplay = 3664, .vsync_start = 3664 + (vfp), .vsync_end = 3664 + (vfp) + 1,	\
+	.vtotal = 3664 + (vfp) + 1 + (vbp), .width_mm = 76, .height_mm = 145,		\
+	.type = DRM_MODE_TYPE_DRIVER,							\
+}
+static const struct drm_display_mode hollywood_more_modes[] = {
+	HOLLYWOOD_MODE(2459, 20),	/* 72 Hz */
+	HOLLYWOOD_MODE(14, 7),		/* 120 Hz */
 };
 
 struct hollywood_cmd {
@@ -86,8 +89,15 @@ static const struct hollywood_cmd hollywood_on[] = {
 	G(0, 0xd6, 0x00),
 	G(0, 0xb6, 0x30, 0x6b, 0x00, 0x06, 0x33, 0x8a, 0x00, 0x1a, 0x7a),
 	G(0, 0xb7, 0x52, 0x00, 0x00, 0x00),
-	G(0, 0xb9, 0x11, 0x5a, 0x01, 0xec, 0x00, 0x00, 0x00, 0x00, 0x03, 0x21, 0x01, 0xec),
-	G(0, 0xc0, 0x47, 0x86, 0x1a, 0x00, 0x0e, 0x50, 0x04, 0xca),
+};
+
+/* Quest OS sends these for 120 Hz only */
+static const struct hollywood_cmd hollywood_on_120[] = {
+	G(0, 0xf1, 0x0e),
+	G(0, 0xbe, 0xff),
+};
+
+static const struct hollywood_cmd hollywood_on_rest[] = {
 	G(0, 0xf1, 0x12),
 	G(0, 0xc6, 0x40),
 	G(0, 0xf1, 0x1e),
@@ -150,6 +160,37 @@ static int hollywood_send(struct hollywood_panel *ctx, const struct hollywood_cm
 	return 0;
 }
 
+static int hollywood_send_on(struct hollywood_panel *ctx)
+{
+	u32 vt = ctx->vtotal, dur = vt / 10, right, left, vfp = ctx->vfp - 5;
+	struct hollywood_cmd timing[] = {
+		G(0, 0xb9, 0, 0, dur >> 8, dur & 0xff, 0, 0, 0, 0, 0, 0, dur >> 8, dur & 0xff, 0, 0, 0, 0),
+		G(0, 0xc0, 0x47, 0x86, ctx->vbp + 6, 0x00, 0x0e, 0x50, vfp >> 8, vfp & 0xff),
+	};
+	int ret;
+
+	/* a first flash position; the backlight driver sets the real one right after */
+	right = min(1U + ctx->vbp + 3664U + 1200U, vt + 1U + ctx->vbp - dur);
+	left = right + 3664U / 2U;
+	right -= right > vt ? vt : 0;
+	left -= left > vt ? vt : 0;
+	timing[0].data[1] = right >> 8;
+	timing[0].data[2] = right & 0xff;
+	timing[0].data[9] = left >> 8;
+	timing[0].data[10] = left & 0xff;
+
+	ret = hollywood_send(ctx, hollywood_on, ARRAY_SIZE(hollywood_on), true);
+	if (!ret)
+		ret = hollywood_send(ctx, &timing[0], 1, true);
+	if (!ret && vt < 4000)
+		ret = hollywood_send(ctx, hollywood_on_120, ARRAY_SIZE(hollywood_on_120), true);
+	if (!ret)
+		ret = hollywood_send(ctx, &timing[1], 1, true);
+	if (!ret)
+		ret = hollywood_send(ctx, hollywood_on_rest, ARRAY_SIZE(hollywood_on_rest), true);
+	return ret;
+}
+
 static void hollywood_power_off(struct hollywood_panel *ctx)
 {
 	if (ctx->blu_mcu)
@@ -199,7 +240,7 @@ err_vddio:
 static int hollywood_bl_update_status(struct backlight_device *bd)
 {
 	struct hollywood_panel *ctx = bl_get_data(bd);
-	u32 lvl, dur, target, right, left;
+	u32 lvl, dur, target, right, left, vt = ctx->vtotal, vbp = ctx->vbp;
 	u8 payload[16] = { 0 };
 	int l, ret;
 
@@ -207,15 +248,16 @@ static int hollywood_bl_update_status(struct backlight_device *bd)
 		return 0;
 
 	lvl = clamp_t(int, backlight_get_brightness(bd), 0, 1200);
-	dur = (lvl * 4916U * 100U) / 1000000U;
-	target = 4916U - 1231U + 1200U;
-	right = min(target, 4916U + 1U + 20U - dur);
+	/* like Quest OS: after the picture (3664 lines) has been written plus 1200 lines for the liquid crystal, or as late as the frame allows */
+	dur = (lvl * vt * 100U) / 1000000U;
+	target = 1U + vbp + 3664U + 1200U;
+	right = min(target, vt + 1U + vbp - dur);
 	left = right + 3664U / 2U;
-	if (right > 4916U)
-		right -= 4916U;
+	if (right > vt)
+		right -= vt;
 	left = min(target, left);
-	if (left > 4916U)
-		left -= 4916U;
+	if (left > vt)
+		left -= vt;
 
 	payload[0] = right >> 8;
 	payload[1] = right & 0xff;
@@ -244,7 +286,16 @@ static const struct backlight_ops hollywood_bl_ops = {
 static int hollywood_prepare(struct drm_panel *panel)
 {
 	struct hollywood_panel *ctx = to_hollywood(panel);
+	struct drm_connector_state *st = ctx->connector ? ctx->connector->state : NULL;
+	const struct drm_display_mode *m = &hollywood_mode;
 	int ret;
+
+	/* runs inside the commit that switches the mode, so its state is stable here */
+	if (st && st->crtc && st->crtc->state && st->crtc->state->adjusted_mode.vdisplay == 3664)
+		m = &st->crtc->state->adjusted_mode;
+	ctx->vtotal = m->vtotal;
+	ctx->vfp = m->vsync_start - m->vdisplay;
+	ctx->vbp = m->vtotal - m->vsync_end;
 
 	ret = hollywood_power_on(ctx);
 	if (ret)
@@ -262,7 +313,7 @@ static int hollywood_prepare(struct drm_panel *panel)
 	usleep_range(5000, 6000);
 	gpiod_set_value_cansleep(ctx->reset, 0);
 	msleep(25);
-	ret = hollywood_send(ctx, hollywood_on, ARRAY_SIZE(hollywood_on), true);
+	ret = hollywood_send_on(ctx);
 	if (ret) {
 		gpiod_set_value_cansleep(ctx->reset, 1);
 		gpiod_set_value_cansleep(ctx->enable, 0);
@@ -289,10 +340,15 @@ static int hollywood_unprepare(struct drm_panel *panel)
 
 static int hollywood_get_modes(struct drm_panel *panel, struct drm_connector *connector)
 {
-	struct drm_display_mode *mode = drm_mode_duplicate(connector->dev, &hollywood_mode_72);
-	int n = drm_connector_helper_get_modes_fixed(connector, &hollywood_mode);
+	struct hollywood_panel *ctx = to_hollywood(panel);
+	int i, n = drm_connector_helper_get_modes_fixed(connector, &hollywood_mode);
 
-	if (mode) {
+	ctx->connector = connector;
+	for (i = 0; i < ARRAY_SIZE(hollywood_more_modes); i++) {
+		struct drm_display_mode *mode = drm_mode_duplicate(connector->dev, &hollywood_more_modes[i]);
+
+		if (!mode)
+			continue;
 		drm_mode_set_name(mode);
 		drm_mode_probed_add(connector, mode);
 		n++;

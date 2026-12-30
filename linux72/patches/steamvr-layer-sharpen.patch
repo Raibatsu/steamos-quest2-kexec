@@ -1,0 +1,70 @@
+--- a/q2vrdisplay.c
++++ b/q2vrdisplay.c
+@@ -810,7 +810,15 @@
+ }
+ static void tw_pose_l(struct swapchain *c, uint32_t i, int kk);
+ static qmutex g_twpm;   // present thread and late-warp thread both come here
+-static void tw_pose(struct swapchain *c, uint32_t i, int kk) { pthread_mutex_lock(&g_twpm); tw_pose_l(c, i, kk); pthread_mutex_unlock(&g_twpm); }
++static int file_int(const char *path, int def);
++// Sharpening in the shader copy, 0..100 from /var/lib/q2/sharpen. Read again about once a second, so it can be changed while SteamVR runs
++static void tw_sharp(struct swapchain *c, int kk)
++{
++	static int v = -1; static unsigned n;
++	if (v < 0 || ++n % 64 == 0) { int o = v; v = file_int("/var/lib/q2/sharpen", 0); if (v < 0) v = 0; if (v > 100) v = 100; if (v != o) qlog("sharpening: %d of 100", v); }
++	((volatile int32_t *)c->tumap[kk])[35] = v;   // twp.flags[3]
++}
++static void tw_pose(struct swapchain *c, uint32_t i, int kk) { pthread_mutex_lock(&g_twpm); tw_sharp(c, kk); tw_pose_l(c, i, kk); pthread_mutex_unlock(&g_twpm); }
+ static void tw_pose_l(struct swapchain *c, uint32_t i, int kk)
+ {
+ 	static int on = -1, tofs, gpu_ns, scan_ns; static uint64_t n, miss, nopose; static double asum, amax; static uint64_t tlog;
+--- a/q2warp.comp
++++ b/q2warp.comp
+@@ -15,7 +15,7 @@
+ 	vec4 rot[6];     // per eye: 3 rows of the rotation (xyz), eye 0 = left
+ 	ivec4 dim;       // buffer width, height, pitch in 32-bit words, eye shift in rows
+ 	vec4 lens;       // panel pixel pitch (m), metres per tangent, lens offset toward the nose (m), lens offset up (m)
+-	ivec4 flags;     // x: left eye on the lower half, y: source is sRGB, z: warp on (0 = plain copy)
++	ivec4 flags;     // x: left eye on the lower half, y: source is sRGB, z: warp on (0 = plain copy), w: sharpening 0..100
+ 	vec4 canvas;     // eye canvas width (panel rows per eye), height (panel columns), r^2 range of lut 0, r range of lut 1
+ } p;
+ // The lens curve, tabulated by the layer from the same formula (tw_lut): [0, 1024) scale s(r^2) for r^2 in
+@@ -73,9 +73,38 @@
+ 	return b.b | (b.g << 8) | (b.r << 16) | 0xff000000u;   // XRGB8888 (bytes B G R X), as the copy wrote it
+ }
+ 
++// Contrast-adaptive sharpening of the plain copy: each pixel is pushed away from the average of its 4 neighbours, less where the contrast is
++// already high (no halos around text) and never out of range. Like Snapdragon GSR it looks at green only (most of the brightness) and gathers the
++// neighbours above and below two at a time: 10 reads for 4 pixels. (Two rows per invocation need fewer reads but dropped more frames.)
++uint sharp1(vec3 c, float l, float r, float u, float d, float k)
++{
++	float mn = min(c.g, min(min(l, r), min(u, d))), mx = max(c.g, max(max(l, r), max(u, d)));
++	float w = -k * sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-3), 0.0, 1.0));
++	float add = w * (l + r + u + d - 4.0 * c.g) / (1.0 + 4.0 * w);
++	uvec3 b = uvec3(clamp(c + add, 0.0, 1.0) * 255.0 + 0.5);
++	return b.b | (b.g << 8) | (b.r << 16) | 0xff000000u;
++}
++
++uvec4 sharp4(ivec2 g)
++{
++	int H2 = p.dim.y / 2; bool top = g.y < H2;
++	int y0 = top ? 0 : H2, y1 = y0 + H2 - 1, y = g.y + (top ? p.dim.w : -p.dim.w);
++	if (y < y0 || y > y1) return uvec4(0xff000000u);
++	vec2 px = 1.0 / vec2(p.dim.xy), q = vec2(g.x, y) * px;
++	vec3 a[4];
++	for (int i = 0; i < 4; i++) a[i] = texelFetch(src, ivec2(g.x + i, y), 0).rgb;
++	// a gather at the corner of 4 texels gives: x lower left, y lower right, z upper right, w upper left
++	vec2 u0 = textureGather(src, q + vec2(1, 0) * px, 1).wz, u1 = textureGather(src, q + vec2(3, 0) * px, 1).wz;
++	vec2 d0 = textureGather(src, q + vec2(1, 1) * px, 1).xy, d1 = textureGather(src, q + vec2(3, 1) * px, 1).xy;
++	float l = texelFetch(src, ivec2(max(g.x - 1, 0), y), 0).g, r = texelFetch(src, ivec2(min(g.x + 4, p.dim.x - 1), y), 0).g, k = 0.2 * float(p.flags.w) * 0.01;
++	return uvec4(sharp1(a[0], l, a[1].g, u0.x, d0.x, k), sharp1(a[1], a[0].g, a[2].g, u0.y, d0.y, k),
++	             sharp1(a[2], a[1].g, a[3].g, u1.x, d1.x, k), sharp1(a[3], a[2].g, r, u1.y, d1.y, k));
++}
++
+ void main()
+ {
+ 	ivec2 g = ivec2(gl_GlobalInvocationID.x * 4u, gl_GlobalInvocationID.y);
+ 	if (g.x >= p.dim.x || g.y >= p.dim.y) return;
+-	dst.px[(g.y * p.dim.z + g.x) >> 2] = uvec4(shade(g), shade(g + ivec2(1, 0)), shade(g + ivec2(2, 0)), shade(g + ivec2(3, 0)));
++	dst.px[(g.y * p.dim.z + g.x) >> 2] = p.flags.z == 0 && p.flags.w > 0 && p.flags.y == 0 ? sharp4(g)
++		: uvec4(shade(g), shade(g + ivec2(1, 0)), shade(g + ivec2(2, 0)), shade(g + ivec2(3, 0)));
+ }

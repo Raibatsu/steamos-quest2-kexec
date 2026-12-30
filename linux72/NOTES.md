@@ -446,6 +446,10 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
 - **Blurry menus:** the port sets SteamVR's `overlayRenderQuality_2` to 1 (low). 3 (high) costs 0.3 ms of GPU time. `vrsysdistort` crashes vrcompositor. Stop Steam before restarting SteamVR:
   vrcompositor crashed at start with an older Steam still running.
 - **72 Hz:** second mode in the panel driver (6144 lines instead of 4916, Quest OS' own timing); `q2kms hz 72` switches to it.
+- **120 Hz:** third mode, from Quest OS' `hollywood-dsi-panel-jdi-dsc-4k-120Hz-video.dtsi`: the same clock and line time, 3686 lines, back porch 7, and panel commands F1/BE plus its own values for
+  B9 and C0. A mode change restarts the panel, so the driver sends the commands for the new rate then. Not yet tried on the headset.
+- **Sharpening** (`q2picture sharpen 0..100`, `patches/steamvr-layer-sharpen.patch`): a contrast-adaptive pass inside the shader that copies the finished picture to the screen buffer, so there is no extra
+  pass over memory. It works on green only with gathers, as Snapdragon GSR does. Reading all colours of all neighbours cost 20 more dropped frames out of 128. `Q2VR_TW=2` is now the default.
 - **RAM Quest OS still uses at the jump** (`inherit=1`, `qkx_inherit()` in loader.c; off unless `/data/q2linux/inherit` says 1): only pages whose type proves that they are ordinary memory, checked again
   right before the jump. Measured on a fresh start: 763 MiB in 4527 pieces on top of 3899 MiB. The first real start hung before Linux' first log line: the kernel only takes `INIT_MEMBLOCK_REGIONS`
   pieces that early and panics beyond that. Reproduced and fixed in QEMU (2048 -> 9216). Not yet confirmed on the headset.

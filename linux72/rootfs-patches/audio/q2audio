@@ -13,15 +13,28 @@ case "$1" in
     # not at boot: see drivers/q2late.c
     for n in /soc@0/geniqup@9c0000/spi@988000 /soc@0/dma-controller@a00000 /soc@0/geniqup@ac0000 /sound; do [ -e /sys/kernel/q2late/start ] && echo $n > /sys/kernel/q2late/start; done
     echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
-    i=0; while [ $i -lt 40 ]; do grep -q Quest2 /proc/asound/cards 2>/dev/null && { echo "card Quest2 is up"; exit 0; }; sleep 1; i=$((i+1)); done
+    i=0; while [ $i -lt 40 ]; do grep -q Quest2 /proc/asound/cards 2>/dev/null && { echo "card Quest2 is up"; "$0" speaker 67; "$0" session & exit 0; }; sleep 1; i=$((i+1)); done
     echo "q2audio: the Quest2 card did not appear (is /lib/firmware/qcom/sm8250/hollywood/adsp.mdt there?)" >&2; exit 1 ;;
+  session)
+    # PipeWire looks at the card the moment it appears, before the speakers are connected to it, finds no output and gives up: let it look again.
+    # Then drop the silent output that q2steam makes when there is no real one, which would otherwise stay the default
+    U=$(id -u steamos) || exit 0; i=0
+    as() { runuser -u steamos -- env XDG_RUNTIME_DIR=/run/user/$U "$@"; }
+    while [ $i -lt 90 ] && ! as pactl info >/dev/null 2>&1; do sleep 1; i=$((i+1)); done
+    out() { as pactl list short sinks 2>/dev/null | awk '$2 ~ /^alsa_output.platform-sound/ {print $2; exit}'; }
+    [ -n "$(out)" ] || as systemctl --user restart wireplumber
+    i=0; while [ $i -lt 20 ] && [ -z "$(out)" ]; do sleep 1; i=$((i+1)); done
+    o=$(out); [ -n "$o" ] || { echo "q2audio: PipeWire has no speaker output" >&2; exit 1; }
+    as pactl set-default-sink "$o"
+    as pactl list short modules | awk '/sink_name=q2_silent/ {print $1}' | while read -r m; do as pactl unload-module "$m"; done
+    echo "speakers are the default output" ;;
   speaker)
     v=${2:-40}
+    set_ "Speaker Volume" $v,$v    # before the switches: the codec starts at full volume
     set_ "PRI_MI2S_RX Audio Mixer MultiMedia1" 1
     set_ "Playback From Mux" AIF1
     set_ "OUTPUT MIX HP Switch" 0; set_ "Headphone Switch" 0,0
-    set_ "OUTPUT MIX SPK Switch" 1; set_ "Speaker Switch" 1,1
-    set_ "Speaker Volume" $v,$v ;;
+    set_ "OUTPUT MIX SPK Switch" 1; set_ "Speaker Switch" 1,1 ;;
   headphones)
     v=${2:-40}
     set_ "PRI_MI2S_RX Audio Mixer MultiMedia1" 1
