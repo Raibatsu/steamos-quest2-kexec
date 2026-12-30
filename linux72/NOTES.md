@@ -105,7 +105,7 @@ Things that needed care:
 - **RAM:** `kxc.sh <MB> dry` first. With Horizon's apps killed and caches dropped, 4 MiB-granular claims (`claim_step_kb=4096`,
   `claim_relax=1`) reached ~3.7 GB in dry runs (167 ranges); the real jump gave Linux ~3.0 GB. 2 MiB steps are *worse*: once
   the first half of a pageblock is claimed, `alloc_contig_range` refuses the second. Needs the kernel patch
-  `INIT_MEMBLOCK_REGIONS 2048` (mm/memblock.c): arm64 only enables memblock resizing in `paging_init()`, after the DTB memory
+  `INIT_MEMBLOCK_REGIONS 9216` (mm/memblock.c): arm64 only enables memblock resizing in `paging_init()`, after the DTB memory
   node is parsed, so >128 memory ranges were silently dropped. That patch grows the Image header size, so `rd` moves
   (0x33a0000 -> 0x33b0000): `make_claim_dtbs.sh` reads it from the Image. Further RAM is limited by ~450 pageblocks holding
   pinned/unmovable pages in Horizon's kernel; stopping Android's framework gained <100 MB.
@@ -436,3 +436,17 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
 - Result of the real jump (STOPFW=2, harvest on, 3 passes, claim_mb 5120, step 4096, base 140): `Memory: 3893144K/4249344K available` (was 3,592,192K total with the old settings), MemTotal 3.9 GB (was 3.4), 630 System RAM ranges, normal boot; a pattern test over 2816 MiB of the new RAM (`tools`-style python write/verify of every 4 KiB page) found 0 bad pages. zram swap (3.7 GB zstd, priority 100) was already configured by SteamOS; zswap is not in use.
 - Defaults now (`boot_quest2.sh`): `Q2_STEP 4096`, `Q2_PASSES 3`, `Q2_STOPFW 2`, `Q2_HARVEST 6`, claim 5120 MiB, windows `120 140`. `loader/loader.c` keeps `loader.c.pre-claim-v2`. Still open: a long soak (SteamVR) on the larger map; raising the DTB/memblock limits to harvest small chunks (another ~400 MiB) is possible but not tried.
 - **Soak on the larger map (2026-11-26):** after a Linux->Linux restart (`kexec_l2l.sh`, 630 RAM ranges, MemTotal unchanged 3.9 GB): `q2-audio` brought the Quest2 card up by itself at boot, `q2-camae` applied Horizon's camera setup + fixed exposure, tracker/cameras/solver active. Full-RAM write/verify pattern test (2816 MiB, 6 repetitions, services running): 0 bad pages. SteamVR (`systemctl start q2-desktop; systemctl start q2-vr; q2vr start`, the q2-vr unit is not started at boot) ran ~9 minutes with vrserver + vrcompositor up, MemAvailable steady at ~2.2 GB, no swap used, no oom/hung-task/lockup/SError lines in dmesg.
+
+## Start order, 64 GB file, menu sharpness, more RAM (2026-12-30)
+- **Start order:** Meta's tracker, then Wi-Fi/Bluetooth, then the sound hardware (`drivers/q2late.c`, `q2radios`, `q2audio`). Sound on at boot: the QCA6390 refuses its firmware (0 of 11 starts).
+  S5A/S6A/S8C as Linux regulators with Wi-Fi already running: the compute DSP crashed when the tracker started. Causes unknown. The order also works by itself from a cold start.
+- **Size:** `quest2.sh grow` (`q2pin grow`) enlarges the pinned file in Quest OS (48 GB took about 3 minutes; start SteamOS after a fresh restart, not straight after growing: the boot memory
+  is taken by then). The block map changes, so the old seal no longer matches: `q2dm grown` in Stage 1 writes a new one only if the old seal is there and the old part has not moved. `q2swap` then
+  enlarges the file system, except for the last MiB, where the seal is. Files written from Quest OS look random from Linux (Quest OS encrypts them), so Quest OS cannot write the seal itself.
+- **Blurry menus:** the port sets SteamVR's `overlayRenderQuality_2` to 1 (low). 3 (high) costs 0.3 ms of GPU time. `vrsysdistort` crashes vrcompositor. Stop Steam before restarting SteamVR:
+  vrcompositor crashed at start with an older Steam still running.
+- **72 Hz:** second mode in the panel driver (6144 lines instead of 4916, Quest OS' own timing); `q2kms hz 72` switches to it.
+- **RAM Quest OS still uses at the jump** (`inherit=1`, `qkx_inherit()` in loader.c; off unless `/data/q2linux/inherit` says 1): only pages whose type proves that they are ordinary memory, checked again
+  right before the jump. Measured on a fresh start: 763 MiB in 4527 pieces on top of 3899 MiB. The first real start hung before Linux' first log line: the kernel only takes `INIT_MEMBLOCK_REGIONS`
+  pieces that early and panics beyond that. Reproduced and fixed in QEMU (2048 -> 9216). Not yet confirmed on the headset.
+- **MGLRU** is on (`CONFIG_LRU_GEN`).

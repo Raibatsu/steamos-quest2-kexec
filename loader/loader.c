@@ -64,7 +64,7 @@ static unsigned long long payload_base;
 #define QKX_MAX_EXTRA 1000
 #define QKX_MEM_MAGIC0 0x51a0c0deU
 #define QKX_MEM_MAGIC1 0xc0de0000U
-#define QKX_MEM_ENTRIES 1024
+#define QKX_MEM_ENTRIES 8192
 static unsigned int claim_mb;
 static unsigned int claim_step_kb = 4096;
 static bool claim_relax;
@@ -79,6 +79,12 @@ static unsigned long long claim_lo = 0x80000000ULL, claim_hi = 0x200000000ULL;
 static struct { u64 lo, hi; } claimed[QKX_MAX_EXTRA];
 static unsigned int nr_claimed;
 static void (*release_extra)(unsigned long, unsigned int);
+static bool inherit;
+static unsigned int inherit_min_kb = 32;
+static struct { u64 lo, hi; } inherited[QKX_MEM_ENTRIES];
+static unsigned int nr_inherited, mem_entry_first;
+static u8 *staged_reg[(16 * QKX_MEM_ENTRIES) / PAGE_SIZE + 1];                      /* staged DTB pages that hold the memory node's reg */
+static u64 staged_reg_off;
 static bool preserve_watchdog;
 static bool watchdog_recovery;
 static bool watchdog_control;
@@ -118,6 +124,10 @@ module_param(harvest_min_order, uint, 0);
 MODULE_PARM_DESC(harvest_min_order, "After the pageblock claim, also take free chunks of 2^N pages and larger straight from the buddy allocator (0 = off, default 6 = 256 KiB)");
 module_param(harvest_keep_mb, uint, 0);
 MODULE_PARM_DESC(harvest_keep_mb, "Free RAM (MiB) left alone by the harvest");
+module_param(inherit, bool, 0);
+MODULE_PARM_DESC(inherit, "Also give Linux RAM that Horizon still uses at the jump, if the page is ordinary memory (page cache, app memory, small free chunks)");
+module_param(inherit_min_kb, uint, 0);
+MODULE_PARM_DESC(inherit_min_kb, "Smallest piece (KiB) that inherit hands over");
 module_param(claim_passes, uint, 0);
 MODULE_PARM_DESC(claim_passes, "Retry passes over the whole RAM range (a refusal can be transient); stops early when a pass claims nothing new");
 module_param(claim_retry_ms, uint, 0);
@@ -757,6 +767,178 @@ static int qkx_claim_extra(void)
 	return got >= (u64)256 << 20 ? 0 : -ENOMEM;
 }
 
+/* inherit: after the jump Horizon is gone, so memory it still used is free as well. What must stay out is RAM that the hypervisor/TrustZone or a device
+ * still uses. Such buffers are raw page allocations without any type, so only pages whose type proves that they are ordinary memory are accepted:
+ * free pages, page cache/app memory that nobody has pinned, and page tables of processes. Slab is counted but never taken (USB and network buffers live there). */
+enum { QKX_FREE, QKX_LRU, QKX_TABLE, QKX_SLAB, QKX_RESERVED, QKX_CMA, QKX_RAW, QKX_KINDS };
+
+static int qkx_page_kind(unsigned long pfn)
+{
+	struct page *page = pfn_to_page(pfn), *head;
+
+	if (PageReserved(page))
+		return QKX_RESERVED;
+	if (PageBuddy(page))
+		return QKX_FREE;
+	if (PageTable(page))
+		return QKX_TABLE;
+	head = compound_head(page);
+	if (PageSlab(head))
+		return QKX_SLAB;
+	if (PageLRU(head) && !PageLocked(head) && !PageWriteback(head) && !PageUnevictable(head) &&
+	    (PageCompound(head) || page_count(head) <= page_mapcount(head) + 2 + !!page_has_private(head)))
+		return QKX_LRU;
+	return QKX_RAW;
+}
+
+static bool qkx_kind_ok(int kind)
+{
+	return kind == QKX_FREE || kind == QKX_LRU || kind == QKX_TABLE;
+}
+
+/* One bit per page that may be handed over. Free pages: only the first page of a free chunk carries the mark, so whole chunks are set. */
+static void qkx_inherit_scan(unsigned long *map, unsigned long base, unsigned long end, unsigned long *count)
+{
+	unsigned long (*block_flags)(struct page *, unsigned long, unsigned long, unsigned long) = (void *)lookup("get_pfnblock_flags_mask");
+	unsigned long pfn = base, n, k;
+	bool cma = false;
+	int kind;
+
+	while (pfn < end) {
+		if (!pfn_valid(pfn)) {
+			pfn++;
+			continue;
+		}
+		if (pfn == base || !(pfn & (pageblock_nr_pages - 1)))
+			cma = block_flags(pfn_to_page(pfn), pfn, PB_migrate_end, MIGRATETYPE_MASK) > MIGRATE_RECLAIMABLE;
+		n = 1;
+		kind = qkx_page_kind(pfn);
+		if (kind == QKX_FREE) {
+			unsigned long order = READ_ONCE(page_private(pfn_to_page(pfn)));
+
+			if (order < MAX_ORDER && IS_ALIGNED(pfn, 1UL << order))
+				n = min(1UL << order, end - pfn);
+		}
+		if (cma)
+			kind = QKX_CMA;
+		if (count)
+			count[kind] += n;
+		if (qkx_kind_ok(kind))
+			for (k = 0; k < n; k++)
+				__set_bit(pfn - base + k, map);
+		pfn += n;
+	}
+}
+
+static bool qkx_is_claimed(u64 pa, unsigned int *hint)
+{
+	while (*hint < nr_claimed && claimed[*hint].hi <= pa)
+		(*hint)++;
+	return (*hint < nr_claimed && claimed[*hint].lo <= pa) || (pa >= destination_lo && pa < destination_hi);
+}
+
+/* Runs after the claim. Reports what is there in every mode; keeps the largest pieces when inherit=1. */
+static int qkx_inherit(void)
+{
+	unsigned long base = claim_lo >> PAGE_SHIFT, end = claim_hi >> PAGE_SHIFT, count[QKX_KINDS] = { 0 }, pfn, run = 0;
+	unsigned long *map = vzalloc(BITS_TO_LONGS(end - base) * sizeof(long));
+	unsigned int hint = 0, runs = 0, room = QKX_MEM_ENTRIES - 1 - nr_claimed, i, m;
+	u64 all = 0, kept = 0, hist[5] = { 0 };
+
+	if (!map)
+		return -ENOMEM;
+	if (!lookup("get_pfnblock_flags_mask")) {
+		vfree(map);
+		return -ENOENT;
+	}
+	qkx_inherit_scan(map, base, end, count);
+	for (pfn = base; pfn <= end; pfn++) {
+		u64 lo, len;
+
+		if (pfn < end && test_bit(pfn - base, map) && !qkx_is_claimed((u64)pfn << PAGE_SHIFT, &hint)) {
+			run++;
+			continue;
+		}
+		if (!run)
+			continue;
+		len = (u64)run << PAGE_SHIFT;
+		lo = ((u64)pfn << PAGE_SHIFT) - len;
+		run = 0;
+		hist[len < SZ_16K ? 0 : len < SZ_64K ? 1 : len < SZ_256K ? 2 : len < SZ_1M ? 3 : 4] += len;
+		if (len < ((u64)inherit_min_kb << 10))
+			continue;
+		runs++;
+		all += len;
+		if (!inherit)
+			continue;
+		if (nr_inherited < room) {
+			m = nr_inherited++;
+		} else {			/* full: replace the smallest one */
+			for (m = 0, i = 1; i < nr_inherited; i++)
+				if (inherited[i].hi - inherited[i].lo < inherited[m].hi - inherited[m].lo)
+					m = i;
+			if (!nr_inherited || inherited[m].hi - inherited[m].lo >= len)
+				continue;
+		}
+		inherited[m].lo = lo;
+		inherited[m].hi = lo + len;
+	}
+	vfree(map);
+	for (i = 0; i < nr_inherited; i++)
+		kept += inherited[i].hi - inherited[i].lo;
+	pr_info("quest_kexec: RAM by type (MiB): free %lu, apps+files %lu, page tables %lu, slab %lu, reserved %lu, cma/isolated %lu, raw kernel/claimed %lu\n",
+		count[QKX_FREE] >> 8, count[QKX_LRU] >> 8, count[QKX_TABLE] >> 8, count[QKX_SLAB] >> 8, count[QKX_RESERVED] >> 8, count[QKX_CMA] >> 8, count[QKX_RAW] >> 8);
+	pr_info("quest_kexec: usable leftovers by piece size (MiB): <16K %llu, <64K %llu, <256K %llu, <1M %llu, larger %llu\n",
+		hist[0] >> 20, hist[1] >> 20, hist[2] >> 20, hist[3] >> 20, hist[4] >> 20);
+	pr_info("quest_kexec: inherit %s: %llu MiB in %u piece(s) of %u KiB and up, %llu MiB in %u piece(s) fit the memory map\n",
+		inherit ? "on" : "off (measured only)", all >> 20, runs, inherit_min_kb, kept >> 20, nr_inherited);
+	return 0;
+}
+
+/* Last moment before the jump: one CPU, interrupts off, nothing allocates any more. Pages may have changed hands since the scan (some now hold our own staging
+ * copies, which are free again once Linux runs). Every piece is checked again and cut down to its longest part that is still ordinary memory. */
+static unsigned long *inherit_map;
+static void qkx_inherit_recheck(void)
+{
+	unsigned long base = claim_lo >> PAGE_SHIFT, end = claim_hi >> PAGE_SHIFT, pfn;
+	unsigned int i, k, dropped = 0;
+	u64 total = 0;
+
+	if (!nr_inherited)
+		return;
+	qkx_inherit_scan(inherit_map, base, end, NULL);
+	for (i = 0; i < nr_owned; i++) {
+		pfn = page_to_pfn(owned[i]);
+		if (pfn >= base && pfn < end)
+			__set_bit(pfn - base, inherit_map);
+	}
+	for (i = 0; i < nr_inherited; i++) {
+		unsigned long lo = inherited[i].lo >> PAGE_SHIFT, hi = inherited[i].hi >> PAGE_SHIFT, best = lo, best_n = 0, n = 0;
+		__be64 v[2];
+
+		for (pfn = lo; pfn < hi; pfn++) {
+			n = test_bit(pfn - base, inherit_map) ? n + 1 : 0;
+			if (n > best_n) {
+				best_n = n;
+				best = pfn + 1 - n;
+			}
+		}
+		if (best_n < 4)
+			best_n = 0;
+		if (best_n != hi - lo)
+			dropped++;
+		total += (u64)best_n << PAGE_SHIFT;
+		v[0] = cpu_to_be64((u64)best << PAGE_SHIFT);
+		v[1] = cpu_to_be64((u64)best_n << PAGE_SHIFT);	/* size 0: Linux skips the entry */
+		for (k = 0; k < sizeof(v); k++) {
+			u64 off = staged_reg_off + 16ULL * (mem_entry_first + i) + k;
+
+			staged_reg[off >> PAGE_SHIFT][off & ~PAGE_MASK] = ((u8 *)v)[k];
+		}
+	}
+	pr_emerg("quest_kexec: inherit: %llu MiB in %u piece(s) handed over, %u changed since the scan\n", total >> 20, nr_inherited, dropped);
+}
+
 /* Rewrite the DTB memory node's placeholder reg (64 x <addr size>, tagged with a magic) to the
  * real Linux RAM: the payload destination plus every claimed range. */
 static int qkx_patch_memory(u8 *b, u64 size)
@@ -783,6 +965,13 @@ static int qkx_patch_memory(u8 *b, u64 size)
 		put_unaligned_be64(claimed[i].lo, p + 16 * n);
 		put_unaligned_be64(claimed[i].hi - claimed[i].lo, p + 16 * n + 8);
 	}
+	mem_entry_first = n;
+	staged_reg_off = p - b;		/* offset in the DTB; made relative to its first staged page once staged */
+	for (i = 0; i < nr_inherited && n < QKX_MEM_ENTRIES; i++, n++) {
+		put_unaligned_be64(inherited[i].lo, p + 16 * n);
+		put_unaligned_be64(inherited[i].hi - inherited[i].lo, p + 16 * n + 8);
+	}
+	nr_inherited = i;
 	pr_info("quest_kexec: DTB memory node patched with %u range(s)\n", n);
 	return 0;
 }
@@ -820,6 +1009,30 @@ static int qkx_add(void *source, u64 dest)
 	last_desc->entry[n].source = virt_to_phys(source);
 	last_desc->entry[n].destination = dest;
 	nr_copies++;
+	return 0;
+}
+
+/* Remember which staged pages hold the memory node, so that the last check can still change it. */
+static int qkx_find_staged_reg(u64 size)
+{
+	u64 first = payload_dtb + (staged_reg_off & PAGE_MASK);
+	struct qkx_desc *d;
+	unsigned int i, found = 0;
+
+	for (d = first_desc; d; d = d->next ? phys_to_virt(d->next) : NULL)
+		for (i = 0; i < d->count; i++) {
+			u64 dest = d->entry[i].destination;
+
+			if (dest >= first && dest < first + sizeof(staged_reg) / sizeof(staged_reg[0]) * PAGE_SIZE && dest < payload_dtb + size) {
+				staged_reg[(dest - first) >> PAGE_SHIFT] = phys_to_virt(d->entry[i].source);
+				found++;
+			}
+		}
+	staged_reg_off &= ~PAGE_MASK;
+	for (i = 0; i <= (staged_reg_off + 16 * QKX_MEM_ENTRIES - 1) >> PAGE_SHIFT; i++)
+		if (!staged_reg[i])
+			return -ENOENT;
+	pr_info("quest_kexec: memory map is in %u staged page(s)\n", found);
 	return 0;
 }
 
@@ -930,6 +1143,9 @@ static void qkx_release(void)
 		__free_page(owned[--nr_owned]);
 	vfree(owned);
 	owned = NULL;
+	vfree(inherit_map);
+	inherit_map = NULL;
+	nr_inherited = 0;
 	first_desc = last_desc = NULL;
 	while (nr_claimed) {
 		nr_claimed--;
@@ -1667,6 +1883,7 @@ static int __maybe_unused qkx_execute(void)
 	msleep(50);
 	local_irq_disable();
 	preempt_disable();
+	qkx_inherit_recheck();
 	/* Everything the physical code reads must be clean to PoC. */
 	for (i = 0; i < nr_owned; i++)
 		__flush_dcache_area(page_address(owned[i]), PAGE_SIZE);
@@ -1890,8 +2107,14 @@ static int __init qkx_init(void)
 	}
 	if (claim_mb) {
 		ret = qkx_claim_extra();
+		if (!ret)
+			ret = qkx_inherit();
 		if (ret)
 			goto out;
+		if (nr_inherited) {
+			inherit_map = vzalloc(BITS_TO_LONGS((claim_hi - claim_lo) >> PAGE_SHIFT) * sizeof(long));
+			if (!inherit_map) { ret = -ENOMEM; goto out; }
+		}
 	}
 	owned = vzalloc(QKX_MAX_PAGES * sizeof(*owned));
 	if (!owned) {
@@ -1912,6 +2135,8 @@ static int __init qkx_init(void)
 		ret = qkx_stage(rf, payload_initrd, rsize, PAGE_ALIGN(rsize), NULL);
 	if (!ret)
 		ret = qkx_stage(df, payload_dtb, dsize, PAGE_ALIGN(dsize), dbuf);
+	if (!ret && nr_inherited)
+		ret = qkx_find_staged_reg(PAGE_ALIGN(dsize));
 	if (!ret)
 		ret = qkx_identity_map();
 out:

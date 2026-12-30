@@ -1,5 +1,6 @@
 // q2pin.c - create a pinned file on Quest OS's /data (f2fs) and print where its blocks are. Run as root on Quest OS.
 //   q2pin create FILE MIB   new file only (never touches an existing one): pin, allocate, fill with a known pattern, print the map
+//   q2pin grow FILE MIB     make a pinned file larger; what is in it stays. On any error it goes back to its old size
 //   q2pin map FILE          read-only: print pin state and block map
 //   q2pin export FILE OUT   read-only on FILE: write its block map as the fixed-size file Stage 1 reads (see q2dm.c); refuses if FILE is not pinned
 //   q2pin check FILE DEV    read-only: compare the pattern in FILE's blocks as seen on block device DEV (f2fs's own device)
@@ -74,8 +75,42 @@ static void export(int fd, const char *out)
 	printf("exported %u pieces, map %016llx\n", m->fm_mapped_extents, (unsigned long long)q2map_hash(t, n));
 }
 
+static void grow(const char *f, uint64_t mib)
+{
+	uint32_t pin = 0; struct stat st; struct statfs s; const char *why = 0;
+	int fd = open(f, O_RDWR | O_CLOEXEC);
+	if (fd < 0 || fstat(fd, &st) || fstatfs(fd, &s)) die(f);
+	uint64_t old = st.st_size, new = mib * MB;
+	errno = 0;
+	if ((unsigned)s.f_type != F2FS_MAGIC) die("not f2fs");
+	if (ioctl(fd, GET_PIN, &pin) < 0) die("the file is not pinned");
+	errno = 0;
+	if (mib % 2 || old % (2 * MB)) die("size must be a multiple of 2 MiB");
+	if (new == old) { printf("already %llu MiB\n", (unsigned long long)mib); return; }
+	if (new < old) die("the file is already larger");
+	if ((uint64_t)s.f_bavail * s.f_bsize < new - old + RESERVE) die("not enough free space");
+	struct fiemap *a = getmap(fd), *b;
+	memset(buf, 0, sizeof(buf));
+	if (fallocate(fd, 0, old, new - old)) why = "allocate";
+	for (uint64_t o = old; !why && o < new; o += MB) if (pwrite(fd, buf, MB, o) != (ssize_t)MB) why = "write";
+	if (!why && fsync(fd)) why = "fsync";
+	if (!why) {	// the old part must be exactly where it was; its last piece may have become longer
+		b = getmap(fd); uint64_t next = 0;
+		for (unsigned i = 0; i < b->fm_mapped_extents; i++) {
+			struct fiemap_extent *e = &b->fm_extents[i], *q = &a->fm_extents[i];
+			if (e->fe_logical != next || (e->fe_flags & ~(FIEMAP_EXTENT_LAST | FIEMAP_EXTENT_MERGED))) why = "unusable block map";
+			if (i < a->fm_mapped_extents && (e->fe_logical != q->fe_logical || e->fe_physical != q->fe_physical || e->fe_length < q->fe_length)) why = "the old part moved";
+			next += e->fe_length;
+		}
+		if (next != new) why = "block map does not cover the file";
+	}
+	if (why) { int e = errno; if (ftruncate(fd, old) || fsync(fd)) perror("q2pin: going back to the old size"); errno = e; die(why); }
+	printf("GROWN %llu MiB, %u pieces\n", (unsigned long long)mib, b->fm_mapped_extents);
+}
+
 int main(int c, char **v)
 {
+	if (c == 4 && !strcmp(v[1], "grow")) { grow(v[2], strtoull(v[3], 0, 10)); return 0; }
 	if (c == 4 && !strcmp(v[1], "create")) {
 		uint64_t mib = strtoull(v[3], 0, 10); uint32_t one = 1; struct statfs s;
 		int fd = open(v[2], O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -111,5 +146,5 @@ int main(int c, char **v)
 		printf("blocks matching: %llu, different: %llu\n", (unsigned long long)ok, (unsigned long long)bad);
 		return bad != 0;
 	}
-	fprintf(stderr, "usage: q2pin create FILE MIB | map FILE | export FILE OUT | check FILE DEV\n"); return 2;
+	fprintf(stderr, "usage: q2pin create FILE MIB | grow FILE MIB | map FILE | export FILE OUT | check FILE DEV\n"); return 2;
 }

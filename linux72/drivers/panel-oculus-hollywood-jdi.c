@@ -55,6 +55,22 @@ static const struct drm_display_mode hollywood_mode = {
 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 };
 
+/* Quest OS' own 72 Hz timing: the same line time, a longer pause between frames. Gives the GPU 13.9 ms per frame instead of 11.1 */
+static const struct drm_display_mode hollywood_mode_72 = {
+	.clock = (1920 + 112 + 24 + 88) * (3664 + 1231 + 1 + 20) * 90 / 1000,
+	.hdisplay = 1920,
+	.hsync_start = 1920 + 112,
+	.hsync_end = 1920 + 112 + 24,
+	.htotal = 1920 + 112 + 24 + 88,
+	.vdisplay = 3664,
+	.vsync_start = 3664 + 2459,
+	.vsync_end = 3664 + 2459 + 1,
+	.vtotal = 3664 + 2459 + 1 + 20,
+	.width_mm = 76,
+	.height_mm = 145,
+	.type = DRM_MODE_TYPE_DRIVER,
+};
+
 struct hollywood_cmd {
 	bool dcs;
 	u16 wait_ms;
@@ -273,7 +289,15 @@ static int hollywood_unprepare(struct drm_panel *panel)
 
 static int hollywood_get_modes(struct drm_panel *panel, struct drm_connector *connector)
 {
-	return drm_connector_helper_get_modes_fixed(connector, &hollywood_mode);
+	struct drm_display_mode *mode = drm_mode_duplicate(connector->dev, &hollywood_mode_72);
+	int n = drm_connector_helper_get_modes_fixed(connector, &hollywood_mode);
+
+	if (mode) {
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
+		n++;
+	}
+	return n;
 }
 
 static const struct drm_panel_funcs hollywood_panel_funcs = {

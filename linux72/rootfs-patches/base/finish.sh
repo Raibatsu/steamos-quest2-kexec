@@ -12,6 +12,8 @@ rm -f "$R"/usr/bin/*.orig "$R"/usr/bin/*.rej
 install -m 755 "$B"/q2camlive "$B"/q2blobs "$B"/q2ctltrack "$B"/q2kexec "$R/usr/bin/"
 for d in usr/local/bin/busybox usr/bin/busybox-q2 usr/bin/q2busybox usr/lib/q2/busybox; do install -D -m 755 "$B/busybox" "$R/$d"; done
 install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2offbutton,q2swap} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
+# SteamVR menus in high quality: the port's default (1, low) makes them blurry, and high costs only 0.3 ms of GPU time per frame
+mkdir -p "$R/var/lib/q2"; [ -e "$R/var/lib/q2/overlayq" ] || echo 3 > "$R/var/lib/q2/overlayq"
 
 install -D -m 644 "$P/base/files/50-q2-volume.conf" "$R/etc/wireplumber/wireplumber.conf.d/50-q2-volume.conf"
 

@@ -4,6 +4,9 @@
 F=/var/swap/file
 [ -e /var/lib/q2/noswapfile ] && exit 0
 [ "$(findmnt -no SOURCE /)" = /dev/mapper/q2root ] || exit 0
+# The file on the headset may have been made larger since the last start (quest2.sh grow). The last MiB stays free: q2dm keeps its seal there
+D=$(blockdev --getsize64 /dev/mapper/q2root); D=$((D - 1048576)); H=$(btrfs filesystem show --raw / 2>/dev/null | awk '/devid/ {print $4}')
+case "$H" in ''|*[!0-9]*) ;; *) [ "$H" -ge "$D" ] || btrfs filesystem resize $D / >/dev/null || echo "the disk could not be enlarged";; esac
 if [ ! -s $F ]; then
   [ "$(df -Pk / | awk 'NR==2 {print int($4/1048576)}')" -ge 7 ] || { echo "not enough free space for a swap file"; exit 0; }
   # its own subvolume, so that snapshots of the system never include it. SteamOS compresses files, which swap files cannot be

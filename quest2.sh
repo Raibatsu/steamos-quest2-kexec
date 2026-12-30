@@ -4,8 +4,10 @@
 #   ./quest2.sh          do everything that is still missing, boot SteamOS, start SteamVR
 #   ./quest2.sh setup    only download and build (the headset is not needed)
 #   ./quest2.sh test     rehearse the boot: copies the files and checks the memory, stays in Quest OS
-#   ./quest2.sh install  copy SteamOS to the headset's internal storage, as one 16 GB file next to your Quest data, and start it from there
+#   ./quest2.sh install  copy SteamOS to the headset's internal storage, as one 64 GB file next to your Quest data, and start it from there
 #                        (from then on ./quest2.sh starts that copy; ./quest2.sh pc starts the one on this PC)
+#                        (Q2_DISK_GB=32 chooses another size; it is smaller by itself if the headset has less free space)
+#   ./quest2.sh grow     make that file 64 GB (or Q2_DISK_GB) large; everything in SteamOS stays
 #   ./quest2.sh app      after install: put an app on the headset that starts SteamOS without the PC
 #   ./quest2.sh vr       start SteamVR (SteamOS is already running)
 #   ./quest2.sh shell    open a root shell on the headset
@@ -20,6 +22,7 @@ W=${Q2_HOME:-$HOME/quest2}
 export Q2_BOOT_DIR=$W/boot Q2_DISK_IMG=${Q2_DISK_IMG:-$W/disk.img} Q2_KMSG_LOG=$W/headset-kernel.log
 HEAD=10.42.0.2; USB_MAC=02:51:4B:58:00:01; JOBS=${JOBS:-$(nproc)}
 KERNEL_419=4.19.325-cip128-st12          # the Quest OS kernel the module is built for
+DISK_GB=${Q2_DISK_GB:-64}; case "$DISK_GB" in *[!0-9]*|"") echo "Q2_DISK_GB must be a whole number"; exit 1;; esac    # size of SteamOS on the headset
 export GIT_TERMINAL_PROMPT=0
 
 # exact versions of everything that is downloaded
@@ -294,10 +297,23 @@ install_app() { # the boot files go next to the SteamOS file, where only root ca
 }
 
 make_image() { # the pinned file on the headset; q2pin refuses to touch an existing one and always leaves 4 GB free
-  adb push "$Q2_BOOT_DIR/q2pin" /data/local/tmp/q2pin >/dev/null; on_headset 'chmod 755 /data/local/tmp/q2pin; mkdir -p /data/q2linux; chmod 700 /data/q2linux'
+  push_pin
   if on_headset '[ -e /data/q2linux/steamos.img ] && echo YES' | grep -q YES; then note "using the SteamOS file that is already on the headset"; return 0; fi
-  say "Creating a 16 GB file on the headset (about a minute)"
-  adb shell "su -c '/data/local/tmp/q2pin create /data/q2linux/steamos.img 16384 >/dev/null && echo CREATED'" | tee "$W/logs/image.log" | grep -q CREATED || { cat "$W/logs/image.log"; die "the file could not be created on the headset"; }
+  local free size=$DISK_GB; free=$(free_gb)
+  while [ "$size" -gt 16 ] && [ $((size + 10)) -gt "$free" ]; do size=$((size / 2)); done; [ "$size" -ge 16 ] || size=16
+  [ "$size" = "$DISK_GB" ] || note "only $free GB is free on the headset, so SteamOS gets $size GB instead of $DISK_GB GB"
+  say "Creating a $size GB file on the headset (one to a few minutes)"
+  adb shell "su -c '/data/local/tmp/q2pin create /data/q2linux/steamos.img $((size * 1024)) >/dev/null && echo CREATED'" | tee "$W/logs/image.log" | grep -q CREATED || { cat "$W/logs/image.log"; die "the file could not be created on the headset"; }
+}
+
+push_pin() { adb push "$Q2_BOOT_DIR/q2pin" /data/local/tmp/q2pin >/dev/null; on_headset 'chmod 755 /data/local/tmp/q2pin; mkdir -p /data/q2linux; chmod 700 /data/q2linux'; }
+free_gb() { on_headset 'df -k /data' | tr -d '\r' | awk 'END {print int($4/1048576)}'; }
+
+grow_image() { # make the SteamOS file larger; everything in it stays. SteamOS uses the new space from its next start
+  push_pin; on_headset '[ -f /data/q2linux/steamos.img ] && echo YES' | grep -q YES || die "SteamOS is not on the headset yet. Run '$0 install' first"
+  say "Making the SteamOS file $DISK_GB GB large ($(free_gb) GB is free on the headset; this can take a few minutes)"
+  adb shell "su -c '/data/local/tmp/q2pin grow /data/q2linux/steamos.img $((DISK_GB * 1024))'" 2>&1 | tee "$W/logs/grow.log" | grep -qE '^(GROWN|already)' || { cat "$W/logs/grow.log"; die "the file could not be made larger; SteamOS and your files are unchanged"; }
+  note "$(tail -n 1 "$W/logs/grow.log" | tr -d '\r'). SteamOS uses the new space from its next start."
 }
 
 linux_up() { timeout 3 python3 -I -c "import socket; socket.create_connection(('$HEAD', 2323), timeout=2)" 2>/dev/null; }
@@ -338,6 +354,8 @@ case "${1:-all}" in
          say "Copying SteamOS to the headset"; Q2_ROOT=install bash "$Q2_BOOT_DIR/boot_quest2.sh" --go 9>&- ; touch "$W/done/internal"
          pkill -f 'nbd_server\.py' || true; start_vr
          note "SteamOS now runs from the headset's internal storage. From now on '$0' starts this copy." ;;
+  grow)  linux_up && die "SteamOS is running. Shut it down, start Quest OS and get root first"
+         mkdir -p "$W"/logs; [ -x "$Q2_BOOT_DIR/q2pin" ] || die "run '$0 setup' first"; check_headset; grow_image ;;
   app)   linux_up && die "SteamOS is running. Shut it down, start Quest OS and get root first"
          export Q2_ROOT=internal; mkdir -p "$W"/{firmware,logs,done}; command -v adb >/dev/null || step_tools
          check_headset; setup; step_app; install_app
@@ -362,7 +380,7 @@ case "${1:-all}" in
          pkill -f 'nbd_server\.py' || true; pkill -f 'kmsg_udp_recv\.py' || true
          note "The headset is off and the servers are stopped." ;;
   step)  mkdir -p "$W"/{src,build,downloads,logs,done,firmware,tools} "$Q2_BOOT_DIR"/{host,dtb}; "step_$2" ;;     # for development: one build step
-  -h|--help|help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (see $0 --help)" ;;
 esac
 }

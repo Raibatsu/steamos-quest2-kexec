@@ -3,6 +3,7 @@
 //   q2dm open MAP DEV NAME    check, then create /dev/mapper/NAME
 //   q2dm seal MAP DISK        write the seal into the last MiB of the opened disk (once, when SteamOS is installed)
 //   q2dm sealed MAP DISK      succeed only if the seal matches this map: the image is ours and Quest OS has not moved it since
+//   q2dm grown MAP DISK       after "q2pin grow": if the seal of the smaller image is there and its part has not moved, write a new seal for this map
 //   q2dm close NAME
 // The file system on the disk must leave the last MiB free. Build: aarch64-linux-gnu-gcc -O2 -static -Wall -Wextra
 #define _GNU_SOURCE
@@ -110,15 +111,49 @@ static void seal(const char *disk, int write_it)
 	printf("seal ok\n");
 }
 
+// Hash of the map this file had when it was only OLD bytes large (the same text as q2pin export writes). Growing only adds to the end.
+static uint64_t oldhash(uint64_t old)
+{
+	static char t[Q2MAP_SIZE]; unsigned k = 0; uint64_t at = 0;
+	while (k < np && at < old) at += p[k++].len;
+	if (at < old) return 0;
+	size_t n = snprintf(t, sizeof(t), "Q2MAP1 %llu %u\n", (unsigned long long)old, k); at = 0;
+	for (unsigned i = 0; i < k; i++) {
+		uint64_t l = p[i].len < old - at ? p[i].len : old - at; at += l;
+		n += snprintf(t + n, sizeof(t) - n, "%llu %llu\n", (unsigned long long)p[i].phys, (unsigned long long)l);
+		if (n > sizeof(t) - 64) return 0;
+	}
+	return q2map_hash(t, n);
+}
+
+static void grown(const char *disk)
+{
+	static char want[4096] __attribute__((aligned(4096))), got[4096] __attribute__((aligned(4096)));
+	int fd = open(disk, O_RDONLY | O_DIRECT | O_CLOEXEC);
+	if (fd < 0) die(disk);
+	errno = 0;
+	if (devsize(fd) != size) die("the disk size does not match the map");
+	for (uint64_t old = 1024 * MB; old < size; old += 1024 * MB) {	// images are whole GiB (quest2.sh)
+		if (pread(fd, got, 4096, old - MB) != 4096) die("read old seal");
+		if (memcmp(got, "Quest2 SteamOS image v1 map ", 28)) continue;
+		memset(want, 0, sizeof(want)); snprintf(want, sizeof(want), "Quest2 SteamOS image v1 map %016llx\n", (unsigned long long)oldhash(old));
+		if (memcmp(want, got, 4096)) continue;
+		close(fd); printf("made larger: %llu -> %llu MiB, the old part is unchanged\n", (unsigned long long)(old / MB), (unsigned long long)(size / MB));
+		seal(disk, 1); return;
+	}
+	errno = 0; die("the image is not sealed for this map: not installed yet, or Quest OS moved it");
+}
+
 int main(int c, char **v)
 {
 	if (c == 3 && !strcmp(v[1], "close")) { opendm(); closedm(v[2]); return 0; }
-	if (c < 4) { fprintf(stderr, "usage: q2dm test MAP DEV | open MAP DEV NAME | seal MAP DISK | sealed MAP DISK | close NAME\n"); return 2; }
+	if (c < 4) { fprintf(stderr, "usage: q2dm test MAP DEV | open MAP DEV NAME | seal MAP DISK | sealed MAP DISK | grown MAP DISK | close NAME\n"); return 2; }
 	load(v[2]);
 	if (!strcmp(v[1], "test")) { check(v[3]); printf("map ok: %u pieces, %llu MiB\n", np, (unsigned long long)(size / MB)); }
 	else if (!strcmp(v[1], "open") && c == 5) create(check(v[3]), v[4]);
 	else if (!strcmp(v[1], "seal")) seal(v[3], 1);
 	else if (!strcmp(v[1], "sealed")) seal(v[3], 0);
+	else if (!strcmp(v[1], "grown")) grown(v[3]);
 	else return 2;
 	return 0;
 }

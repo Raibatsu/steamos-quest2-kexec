@@ -5,6 +5,8 @@
 #   start.sh rehearse  everything except the jump: loads the module, claims the memory and gives it back
 #   start.sh log     print the log of the last start
 D=/data/q2linux/boot; W=/data/q2linux; IMG=$W/steamos.img; LOG=$W/start.log; LOCK=/dev/q2linux.lock; T=/data/local/tmp; KERNEL=4.19.325-cip128-st12
+# also give Linux the RAM that Quest OS still used at the jump (see qkx_inherit in loader.c). Off unless this file says 1
+INHERIT=$(cat $W/inherit 2>/dev/null); [ "$INHERIT" = 1 ] || INHERIT=0
 say() { echo "$*"; }
 die() { echo "STOPPED: $*"; exit 1; }
 
@@ -43,11 +45,12 @@ go() {
   for s in $S; do stop $s; done
   am kill-all; sync
   for i in 1 2 3; do echo 3 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory; sleep 2; done
-  OUT=$(sh $T/kxc.sh 5120 dry fan 2>&1); echo "$OUT" | grep -E 'extra claim|insmod|released'
+  OUT=$(INHERIT=$INHERIT sh $T/kxc.sh 5120 dry fan 2>&1); echo "$OUT" | grep -E 'extra claim|insmod|released'
+  dmesg | grep -E "quest_kexec: (RAM by type|usable leftovers|inherit)" | tail -n 3 | sed "s/.*quest_kexec: //"
   case "$OUT" in *released*) ;; *) for s in $S; do start $s; done; dmesg | grep quest_kexec | tail -n 3; die "the boot module could not be loaded";; esac
   if [ "$1" = rehearse ]; then for s in $S; do start $s; done; say "Rehearsal passed: everything up to the jump works"; return; fi
   say "Starting Linux. The picture goes dark for a while; SteamVR appears after about two minutes."; sync
-  OUT=$(BASES="120 140" STEP=4096 PASSES=3 STOPFW=2 HARVEST=6 sh $T/kxc.sh 5120 2>&1)
+  OUT=$(BASES="120 140" STEP=4096 PASSES=3 STOPFW=2 HARVEST=6 INHERIT=$INHERIT sh $T/kxc.sh 5120 2>&1)
   # still here: no jump happened. Bring the Quest interface back.
   echo "$OUT"
   for s in $S; do start $s; done

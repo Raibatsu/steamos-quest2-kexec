@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build boot-<base>-<suffix>.dtb for every payload base from the kernel's kexec DTB:
 #  - linux,initrd-start/end for payload_base + rd (rd = PAGE_ALIGN(text_offset + Image header memory size), read from the Image)
-#  - the memory node's reg replaced by a 1024-entry placeholder (each entry 51a0c0de c0de0000 0 0) that loader.c
+#  - the memory node's reg replaced by an 8192-entry placeholder (each entry 51a0c0de c0de0000 0 0) that loader.c
 #    (claim_mb=N) overwrites at insmod time with the payload destination + the RAM ranges it claimed from Horizon.
 # usage: make_claim_dtbs.sh <sm8250-oculus-hollywood-kexec.dtb> <Image> <initramfs.cpio.gz> <outdir> [suffix=fan] [extra bootarg]
 set -e
@@ -10,7 +10,7 @@ RS=$(stat -c %s "$RD")
 RDOFF=$(python3 -I -c "
 import struct,sys
 b=open('$IMG','rb').read(64); off,size=struct.unpack_from('<QQ',b,8); print((off+size+4095)&~4095)")
-cells=$(python3 -I -c 'print(" ".join(["51a0c0de","c0de0000","0","0"]*1024))')
+cells=$(python3 -I -c 'print(" ".join(["51a0c0de","c0de0000","0","0"]*8192))')
 mkdir -p "$OUT"
 for b in ${BASES:-100 130 140 160 180}; do   # BASES="110 120 ..." overrides the candidate payload bases (units of 0x1000000, i.e. 130 = 0x130000000)
   f="$OUT/boot-$b-$SUF.dtb"; cp "$DTB" "$f"
