@@ -17,6 +17,4 @@ if [ -n "$d" ]; then
   else L "Bluetooth already configured"; fi
   sleep 6; systemctl --no-block restart bluetooth 2>/dev/null
 else L "Bluetooth: no UART device"; fi
-# systemd leaves these two out at boot on internal storage although they are enabled (seen twice, reason unknown): make sure they run
-systemctl --no-block start q2-offbutton q2-autovr 2>/dev/null
 exit 0

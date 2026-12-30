@@ -1,0 +1,11 @@
+[Unit]
+Description=Quest 2: swap file on the internal storage
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/q2swap
+
+[Install]
+WantedBy=multi-user.target

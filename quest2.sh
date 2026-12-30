@@ -140,7 +140,7 @@ step_module() {
 }
 
 step_stage1() { # busybox, the small ARM tools and the RAM disk
-  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch)$BUSYBOX_SHA$(headset_files)
+  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c)$BUSYBOX_SHA$(headset_files)
   fresh stage1 "$k" && return 0
   say "Building the start-up RAM disk and tools"; rm -f "$W/logs/stage1.log"
   local BB=$W/build/busybox T=$W/tools S=$W/build/stage1 C=$W/build/q2cam p
@@ -159,6 +159,12 @@ step_stage1() { # busybox, the small ARM tools and the RAM disk
     quiet stage1 env -C "$C/image" aarch64-linux-gnu-gcc -O2 -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -nostdinc \
       -isystem "$(aarch64-linux-gnu-gcc -print-file-name=include)" -Isrc/q2cam/inc -Isrc/q2cam -w -o "$T/${p##*:}" "src/q2cam/${p%%:*}.c"
   done
+  # three small programs around Meta's tracker (see rootfs-patches/island); no Android SDK needed, upstream has link stubs for its C library
+  local I=$W/src/port-$PORT_KERNEL_REV/image/src/island P=$L72/rootfs-patches/island
+  local A=(clang --target=aarch64-linux-android30 -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib -fuse-ld=lld)
+  quiet stage1 "${A[@]}" -shared -fPIC -Wl,-soname,libq2island.so -o "$T/libq2island.so" "$P/shim.c" "$I/stub/libc.so" "$I/stub/libdl.so"
+  quiet stage1 "${A[@]}" -fPIE -pie -Wl,-z,now -Wl,--dynamic-linker=/system/bin/linker64 -o "$T/q2islandhost" "$P/host.c" "$I/stub/libc.so" "$I/stub/libdl.so"
+  quiet stage1 clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-builtin -fno-math-errno -fno-stack-protector -fuse-ld=lld -Wl,-z,noexecstack -o "$T/q2metapose" "$I/metapose.c"
   cp "$T/busybox" "$T/q2kexec" "$T/q2dm" "$S/bin/"; cp "$W"/ramdisk/usr/share/q2fw/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"
   if [ -d "$W/firmware/headset" ]; then     # better: the versions this headset came with
     cp "$W"/firmware/headset/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"; cp "$W"/firmware/headset/a650_zap.* "$S/lib/firmware/qcom/sm8250/hollywood/"

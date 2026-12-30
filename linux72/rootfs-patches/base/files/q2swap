@@ -1,0 +1,14 @@
+#!/bin/sh
+# A 4 GB swap file when SteamOS runs from the headset's internal storage; used only after the compressed memory swap (zram) is full.
+# Never over the PC's network disk (that can lock up when memory is short). Off: touch /var/lib/q2/noswapfile, then delete /var/swap/file
+F=/var/swap/file
+[ -e /var/lib/q2/noswapfile ] && exit 0
+[ "$(findmnt -no SOURCE /)" = /dev/mapper/q2root ] || exit 0
+if [ ! -s $F ]; then
+  [ "$(df -Pk / | awk 'NR==2 {print int($4/1048576)}')" -ge 7 ] || { echo "not enough free space for a swap file"; exit 0; }
+  # its own subvolume, so that snapshots of the system never include it. SteamOS compresses files, which swap files cannot be
+  [ -d /var/swap ] || btrfs subvolume create /var/swap || exit 1
+  chmod 700 /var/swap; chattr -c /var/swap; chattr +C /var/swap; rm -f $F $F.new
+  btrfs filesystem mkswapfile --size 4g $F.new && [ -s $F.new ] && mv $F.new $F || { rm -f $F.new; exit 1; }
+fi
+swapon --show=NAME --noheadings | grep -qx $F || swapon -p 10 $F

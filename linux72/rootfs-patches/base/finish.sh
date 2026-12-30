@@ -11,13 +11,20 @@ rm -f "$R"/usr/bin/*.orig "$R"/usr/bin/*.rej
 
 install -m 755 "$B"/q2camlive "$B"/q2blobs "$B"/q2ctltrack "$B"/q2kexec "$R/usr/bin/"
 for d in usr/local/bin/busybox usr/bin/busybox-q2 usr/bin/q2busybox usr/lib/q2/busybox; do install -D -m 755 "$B/busybox" "$R/$d"; done
-install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2offbutton} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
+install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2offbutton,q2swap} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
 
 install -D -m 644 "$P/base/files/50-q2-volume.conf" "$R/etc/wireplumber/wireplumber.conf.d/50-q2-volume.conf"
 
+# Meta's own tracker (head and controllers), run from the headset's own partitions: island/
+I=$R/usr/share/q2vr/island; mkdir -p "$I"
+install -m 755 "$B"/{libq2island.so,q2islandhost,q2metapose} "$P"/island/{q2ctlhands,q2ctlver,q2vintf}.py "$I/"
+install -m 755 "$P/island/q2island-inner.sh" "$R/usr/bin/q2island-inner"
+install -D -m 644 "$P/island/q2-island.conf" "$U/q2-island.service.d/q2.conf"
+for f in q2islandmount q2islandapex; do install -m 755 "$P/island/$f.py" "$R/usr/bin/$f"; done
+
 mkdir -p "$U/multi-user.target.wants" "$U/sysinit.target.wants"
 for f in "$P"/base/units/*.service "$P"/camera/*.service "$P"/radios/*.service; do rm -f "$U/${f##*/}"; install -m 644 "$f" "$U/"; done
-for u in audio camae camd ctltrack radios telnet usb0 kmsgudp acm-shell buttons headtrack autovr offbutton; do ln -sfn "../q2-$u.service" "$U/multi-user.target.wants/q2-$u.service"; done
+for u in audio camae camd ctltrack radios telnet usb0 kmsgudp acm-shell buttons headtrack autovr offbutton swap; do ln -sfn "../q2-$u.service" "$U/multi-user.target.wants/q2-$u.service"; done
 for u in usb0 kmsgudp acm-shell; do ln -sfn "../q2-$u.service" "$U/sysinit.target.wants/q2-$u.service"; done
 rm -f "$U"/multi-user.target.wants/q2-{vr,desktop}.service    # started by quest2.sh or q2-autovr
 
@@ -39,7 +46,8 @@ for d in .config .local .local/share .local/share/Steam .local/share/Steam/confi
 # settings: only defaults, never overwrite what the user changed later
 S=$R/var/lib/q2; mkdir -p "$S" "$R/var/log/q2"; rm -f "$S/nobuttons" "$S/novr"
 def() { [ -e "$S/$1" ] || printf '%s' "${2:-}" > "$S/$1"; }
-for f in island_off island_nopc noaudio nobt noautostart; do def $f; done    # parts of the 4.19 port that this kernel replaces
+[ -e "$S/island72" ] || { rm -f "$S/island_off"; : > "$S/island72"; }    # earlier versions of this script switched Meta's tracker off
+for f in island_nopc noaudio nobt noautostart; do def $f; done    # parts of the 4.19 port that this kernel replaces
 def stayawake $'1\n'; def q2ht_camera $'0\n'; def vrhz $'90\n'; def eyeshift $'40\n'; def volkeys $'ipdmm\n'; def volmode $'shift\n'
 
 mkdir -p "$R/usr/lib/firmware/ath11k/QCA6390/hw2.0"

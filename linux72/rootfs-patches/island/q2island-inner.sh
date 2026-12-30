@@ -27,6 +27,8 @@ trap cleanup EXIT
 trap "exit 1" TERM INT HUP
 DM0=$(dmesg | wc -l)
 mkdir -p $RUN; rm -f $RUN/*.dead $RUN/*.pid $RUN/crashed $RUN/stop   # desk-247: leftovers of an earlier run this boot
+# the tracking DSP misses its deadlines when the CPU cores sleep deeply: keep them awake as long as this script runs
+exec 8> /dev/cpu_dma_latency && printf '\0\0\0\0' >&8
 mount --make-rprivate / || abort "cannot make mounts private"
 mkdir -p $R && mount -t tmpfs -o size=320m,mode=755 tmpfs $R || abort "tmpfs"
 log "== mounting this headset's Meta partitions read-only"
