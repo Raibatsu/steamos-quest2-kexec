@@ -1,0 +1,8 @@
+Newer Steam: sdkarm64 is a link to linuxarm64, and linking a file there to itself breaks every game start.
+--- a/usr/bin/q2vrtest
++++ b/usr/bin/q2vrtest
+@@ -164,3 +164,3 @@
+   SLW=$(dirname "$SC")/steam-launch-wrapper; [ -e "$SLW" ] || SLW=$(ls "$HOMED"/.local/share/Steam/linuxarm64/steam-launch-wrapper 2>/dev/null | head -n 1)
+-  [ -n "$SLW" ] && [ -e "$SLW" ] && ln -sf "$SLW" "$HOMED/.steam/sdkarm64/steam-launch-wrapper" && L "Steam link: $SLW (game launcher)"
++  [ -n "$SLW" ] && [ -e "$SLW" ] && [ ! -L "$HOMED/.steam/sdkarm64" ] && ln -sf "$SLW" "$HOMED/.steam/sdkarm64/steam-launch-wrapper" && L "Steam link: $SLW (game launcher)"
+   chown -h -R $U "$HOMED/.steam"; L "Steam link: $SC"

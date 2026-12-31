@@ -1,0 +1,10 @@
+[Unit]
+Description=Quest 2: follow the lens position
+
+[Service]
+ExecStart=/usr/bin/q2lens run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

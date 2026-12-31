@@ -1,0 +1,82 @@
+#!/usr/bin/python3 -I
+"""q2lens: follow the headset's lens position (1, 2 or 3, the number shown between the lenses).
+
+q2lens            show the sensor and the current position
+q2lens set 1|2|3  teach it: "the lenses are at this position now" (once for each position)
+q2lens run        the service: keeps the distance between the two eye pictures the same as the lenses
+
+A new position moves the pictures at once; the lens correction for it follows at the next SteamVR start.
+Until all three positions are taught, the service changes nothing."""
+import ctypes, fcntl, glob, json, os, struct, sys, time
+D = '/var/lib/q2/'; CAL = D + 'lenscal'; MM = {1: 58, 2: 63, 3: 68}
+
+class Hall:
+    """AS5510 magnetic sensor: I2C address 0x56 on the bus at a94000"""
+    def __init__(self, dev):
+        self.f = os.open(dev, os.O_RDWR | os.O_CLOEXEC); fcntl.ioctl(self.f, 0x0703, 0x56)
+        self.reg(2, 4); self.reg(0xb, 2); time.sleep(0.01)    # as Meta's driver: on, averaging, fine range
+    def reg(self, r, v=None):
+        b = ctypes.create_string_buffer(34)
+        if v is not None: b[0] = v
+        fcntl.ioctl(self.f, 0x0720, struct.pack('BBIP', v is None, r, 2, ctypes.addressof(b)))    # I2C_SMBUS, byte data
+        return b.raw[0]
+    def read(self):
+        lo, hi = self.reg(0), self.reg(1); v = (hi & 3) << 8 | lo
+        if not hi & 8 or bin(v).count('1') & 1 != hi >> 2 & 1: raise OSError('no valid reading')
+        return v
+
+class Adc:
+    """voltage input of the power chip, used by other hardware versions"""
+    def __init__(self, f): self.f = f
+    def read(self): return float(open(self.f).read())
+
+def sensor():
+    for d in glob.glob('/sys/bus/platform/devices/a94000.i2c/i2c-*'):
+        try: return Hall('/dev/' + os.path.basename(d))
+        except OSError: pass
+    for f in glob.glob('/sys/bus/iio/devices/*/in_*_label'):
+        try:
+            if open(f).read().strip() == 'ipd_sensor': return Adc(f[:-6] + '_input')
+        except OSError: pass
+
+def read(s):
+    v = []
+    for _ in range(5):
+        v.append(s.read()); time.sleep(0.02)
+    return sorted(v)[2]
+
+def cal():
+    try: return {int(k): float(v) for k, v in json.load(open(CAL)).items()}
+    except (OSError, ValueError): return {}
+
+def position(v, c):
+    """the taught position nearest to v; None between two positions or without a full calibration"""
+    if len(c) < 3: return None
+    gap = min(abs(a - b) for i, a in c.items() for j, b in c.items() if i < j)
+    p = min(c, key=lambda k: abs(c[k] - v))
+    return p if abs(c[p] - v) < gap * 0.35 else None
+
+def write(name, text):
+    with open(D + name + '.new', 'w') as f: f.write(text + '\n')
+    os.replace(D + name + '.new', D + name)
+
+def main():
+    a = sys.argv[1:]; f = sensor()
+    if not f: print('no lens sensor (it needs the newer kernel)'); return 0 if a == ['run'] else 1
+    if not a:
+        v = read(f); c = cal(); print('sensor %g, position %s, taught %s' % (v, position(v, c) or 'unknown', c or 'nothing yet'))
+    elif len(a) == 2 and a[0] == 'set' and a[1] in ('1', '2', '3'):
+        c = cal(); c[int(a[1])] = read(f); write('lenscal', json.dumps(c)); print('taught:', c)
+    elif a == ['run']:
+        last = seen = None
+        while True:
+            time.sleep(0.5)
+            try: p = position(read(f), cal())
+            except (OSError, ValueError): continue
+            if p and p == seen and p != last:    # the same twice in a row: the lenses have stopped moving
+                write('ipdpos', str(p)); write('ipdmm', str(MM[p])); print('lens position %d: %d mm' % (p, MM[p]), flush=True); last = p
+            seen = p
+    else: print(__doc__); return 2
+    return 0
+
+sys.exit(main())

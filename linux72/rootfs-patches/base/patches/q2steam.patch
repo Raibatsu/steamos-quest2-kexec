@@ -1,0 +1,43 @@
+Games: every start goes through q2launchwrap also with the newer Steam layout, and PC games get the system graphics driver instead of ours.
+--- a/usr/bin/q2steam
++++ b/usr/bin/q2steam
+@@ -164,6 +164,12 @@
+ #    only; they leaked into games (OneShot's Proton loaded the layer: "q2vrdisplay: instance created" in every process)
+ #  - Proton writes its log (PROTON_LOG=1) to ~/q2proton/steam-<appid>.log, which goes out with Ctrl+Alt+U
+ for v in $(env | sed -n 's/^\(Q2VR_[A-Z0-9_]*\)=.*/\1/p; s/^\(Q2B_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done
++# The settings that point Steam to /opt/q2gpu (needed by the 4.19 kernel) must not reach games: that folder does not exist in the box they run in, and
++# their own graphics driver then finds nothing ("Couldn't find matching GLX visual"). On Linux 7.2 the normal drivers support this chip.
++if [ ! -e /dev/kgsl-3d0 ]; then
++  unset LIBGL_DRIVERS_PATH VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES TU_KGSL_PRIO
++  LD_LIBRARY_PATH=$(printf %s "$LD_LIBRARY_PATH" | tr : '\n' | grep -vx /opt/q2gpu/lib | paste -sd:); export LD_LIBRARY_PATH; [ -n "$LD_LIBRARY_PATH" ] || unset LD_LIBRARY_PATH
++fi
+ # desk-307: +process = who ends the game (TerminateProcess / exit codes); -unwind = drops the bulk of the noise
+ export PROTON_LOG="${PROTON_LOG:-+process,-unwind,+dialog}" PROTON_LOG_DIR="${PROTON_LOG_DIR:-$HOME/q2proton}"
+ # desk-307: the "+" desktop (steamos-nested-desktop -> nested Plasma): gamescope's WSI layer aborted its kwin_wayland
+@@ -187,7 +193,9 @@
+ PDX=""; for a in "$@"; do case "$a" in */proton) PDX=$(dirname "$a");; esac; done
+ [ -n "$PDX" ] && [ ! -e /var/lib/q2/norubyfix ] && echo "$(date '+%F %T') q2rubyfix: $(/usr/bin/q2rubyfix "$PDX" 2>>/var/log/q2/proton-fix.txt)" >> "$PROTON_LOG_DIR/launches.txt" 2>/dev/null
+ echo "$(date '+%F %T') launch: $*" >> "$PROTON_LOG_DIR/launches.txt" 2>/dev/null
+-"$HOME/.local/share/Steam/linuxarm64/steam-launch-wrapper" "$@"; rc=$?
++RW="$HOME/.local/share/Steam/linuxarm64/steam-launch-wrapper"; [ -e "$RW.q2real" ] && RW="$RW.q2real"    # Steam's own one, see "newer Steam" in q2steam
++[ "$(head -c 4 "$RW" | tail -c 3)" = ELF ] || { echo "q2launchwrap: $RW is not Steam's program" >&2; exit 1; }    # never call ourselves
++"$RW" "$@"; rc=$?
+ # desk-306: the game's Proton log straight into the log folder (the export did not pick ~/q2proton up)
+ # desk-307: start + every error / process line + a long tail, without the emulator's noise (export limit 2 MB)
+ { echo "== $(date '+%F %T') game ended with $rc: $*"; L=$(ls -t "$PROTON_LOG_DIR"/steam-*.log 2>/dev/null | head -n 1)
+@@ -283,7 +291,14 @@
+       if [ -x /usr/local/bin/q2launchwrap ] && [ ! -e /var/lib/q2/nolaunchwrap ] && [ -e "\$S" ] && [ "\$(readlink "\$W/steam-launch-wrapper" 2>/dev/null)" != /usr/local/bin/q2launchwrap ] && [ -d "\$W" ] && [ ! -L "\$W" ]; then
+         ln -sf /usr/local/bin/q2launchwrap "\$W/steam-launch-wrapper"; echo "[\$(date '+%F %T')] q2: games start through q2launchwrap" >> /tmp/q2steam-exits.log
+       fi
+-      if [ -e "\$S" ] && [ ! -e "\$W/steam-launch-wrapper" ]; then
++      # newer Steam: sdkarm64 is a link to linuxarm64, so the hook has to take the place of Steam's own program there (again after every Steam update).
++      # A small script, not a link: Steam falls back to its x86 launcher when it does not like what it finds
++      if [ -L "\$W" ] && [ -x /usr/local/bin/q2launchwrap ] && [ ! -e /var/lib/q2/nolaunchwrap ] && ! grep -qs q2launchwrap "\$S"; then
++        if [ "\$(head -c 4 "\$S" 2>/dev/null | tail -c 3)" = ELF ]; then mv -f "\$S" "\$S.q2real"; fi
++        if [ -f "\$S.q2real" ]; then rm -f "\$S"; printf '#!/bin/sh\nexec /usr/local/bin/q2launchwrap "\$@"\n' > "\$S.new"; chmod 755 "\$S.new"; mv -f "\$S.new" "\$S"
++          echo "[\$(date '+%F %T')] q2: games start through q2launchwrap" >> /tmp/q2steam-exits.log; fi
++      fi
++      if [ -e "\$S" ] && [ ! -e "\$W/steam-launch-wrapper" ] && [ ! -L "\$W" ]; then
+         if [ -d "\$W" ]; then ln -sf "\$S" "\$W/steam-launch-wrapper"; elif [ ! -e "\$W" ]; then ln -sfn "$SD/linuxarm64" "\$W"; fi
+         echo "[\$(date '+%F %T')] q2: game links: steam-launch-wrapper put into ~/.steam/sdkarm64 (\$(ls "\$W" 2>&1 | tr '\\n' ' '))" >> /tmp/q2steam-exits.log
+       fi

@@ -443,14 +443,24 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
 - **Size:** `quest2.sh grow` (`q2pin grow`) enlarges the pinned file in Quest OS (48 GB took about 3 minutes; start SteamOS after a fresh restart, not straight after growing: the boot memory
   is taken by then). The block map changes, so the old seal no longer matches: `q2dm grown` in Stage 1 writes a new one only if the old seal is there and the old part has not moved. `q2swap` then
   enlarges the file system, except for the last MiB, where the seal is. Files written from Quest OS look random from Linux (Quest OS encrypts them), so Quest OS cannot write the seal itself.
-- **Blurry menus:** the port sets SteamVR's `overlayRenderQuality_2` to 1 (low). 3 (high) costs 0.3 ms of GPU time. `vrsysdistort` crashes vrcompositor. Stop Steam before restarting SteamVR:
+- **Blurry menus:** the port sets SteamVR's `overlayRenderQuality_2` to 1 (low). 3 (high) was measured at 0.3 ms of GPU time, which was wrong, see 2026-12-31. `vrsysdistort` crashes vrcompositor. Stop Steam before restarting SteamVR:
   vrcompositor crashed at start with an older Steam still running.
 - **72 Hz:** second mode in the panel driver (6144 lines instead of 4916, Quest OS' own timing); `q2kms hz 72` switches to it.
 - **120 Hz:** third mode, from Quest OS' `hollywood-dsi-panel-jdi-dsc-4k-120Hz-video.dtsi`: the same clock and line time, 3686 lines, back porch 7, and panel commands F1/BE plus its own values for
   B9 and C0. A mode change restarts the panel, so the driver sends the commands for the new rate then. Not yet tried on the headset.
 - **Sharpening** (`q2picture sharpen 0..100`, `patches/steamvr-layer-sharpen.patch`): a contrast-adaptive pass inside the shader that copies the finished picture to the screen buffer, so there is no extra
   pass over memory. It works on green only with gathers, as Snapdragon GSR does. Reading all colours of all neighbours cost 20 more dropped frames out of 128. `Q2VR_TW=2` is now the default.
-- **RAM Quest OS still uses at the jump** (`inherit=1`, `qkx_inherit()` in loader.c; off unless `/data/q2linux/inherit` says 1): only pages whose type proves that they are ordinary memory, checked again
+- **RAM Quest OS still uses at the jump** (`inherit=1`, `qkx_inherit()` in loader.c): only pages whose type proves that they are ordinary memory, checked again
   right before the jump. Measured on a fresh start: 763 MiB in 4527 pieces on top of 3899 MiB. The first real start hung before Linux' first log line: the kernel only takes `INIT_MEMBLOCK_REGIONS`
-  pieces that early and panics beyond that. Reproduced and fixed in QEMU (2048 -> 9216). Not yet confirmed on the headset.
+  pieces that early and panics beyond that. Reproduced and fixed in QEMU (2048 -> 9216). Confirmed on the headset on 2026-12-31 (4335 and 4340 MB), now the default; 0 in that file switches it off.
 - **MGLRU** is on (`CONFIG_LRU_GEN`).
+
+## Games, menu speed, lens position (2026-12-31)
+- **Games:** Steam passed its `/opt/q2gpu` driver settings (needed by the 4.19 kernel) on to games; that folder does not exist in the box they run in ("Couldn't find matching GLX visual").
+  `q2launchwrap` now removes them. With the newer Steam, `~/.steam/sdkarm64` is a link to `linuxarm64`, so the hook takes the place of Steam's own `steam-launch-wrapper` there (kept as `.q2real`).
+  Steam decides at its start whether it can use that file; if not, it falls back to the x86 one and games end with code 126.
+- **Menu speed, 72 Hz, dropped frames out of 90:** overlay quality 3 + sharpening 50: 35-39; 2 + 50: 15-16; 2 + 0: 0-1. Compositor GPU time: 12.1 ms with quality 3, 9.5 ms with 2 or 1.
+  No measurable difference: render scale 1.27 or 1.0, achromatic distortion, `renderSystemLayerInDistortPass`, `flushall` in the compositor's TU_DEBUG.
+- **Lens position:** an AS5510 magnetic sensor at 0x56 on i2c13 (a94000), powered by L10A at 2.96 V (Meta: `hollywood-evt.dtsi`, `drivers/staging/oculus/as5510.c`, `ro.iad.sysfs_nodes`).
+  The other sensor Meta lists, `ipd_sensor` on the PM8150B, is not connected on this headset (about 16 mV at every position). Readings here: 283, 515 and 749 for positions 1, 2 and 3. `q2lens` turns them into `ipdpos` and `ipdmm`.
+- **Never read `/sys/bus/nvmem/devices/qfprom*/nvmem`:** parts of the fuse area are locked, and reading them crashes the kernel at once.
