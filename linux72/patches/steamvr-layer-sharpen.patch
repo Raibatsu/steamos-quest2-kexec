@@ -1,6 +1,14 @@
 --- a/q2vrdisplay.c
 +++ b/q2vrdisplay.c
-@@ -810,7 +810,15 @@
+@@ -144,6 +144,7 @@
+ struct swapchain;
+ struct dev {
+ 	void *key; VkDevice dev; VkPhysicalDevice pd; struct inst *in; PFN_vkGetDeviceProcAddr gdpa;
++	PFN_vkMapMemory2KHR placedmap;   // set when the smaller memory pool is in use
+ 	PFN_vkSetDeviceLoaderData setLoaderData;
+ 	qmutex qlock; VkQueue queue;
+ 	VkPhysicalDeviceMemoryProperties memprops;
+@@ -810,7 +811,15 @@
  }
  static void tw_pose_l(struct swapchain *c, uint32_t i, int kk);
  static qmutex g_twpm;   // present thread and late-warp thread both come here
@@ -17,7 +25,7 @@
  static void tw_pose_l(struct swapchain *c, uint32_t i, int kk)
  {
  	static int on = -1, tofs, gpu_ns, scan_ns; static uint64_t n, miss, nopose; static double asum, amax; static uint64_t tlog;
-@@ -1698,12 +1706,31 @@
+@@ -1698,12 +1707,31 @@
  	do r = acq_retry(d->AcquireNextImage2KHR(dv, ai, i), ai->timeout, t0, &n); while (r == VK_NOT_READY && ai->timeout);
  	return r;
  }
@@ -50,6 +58,170 @@
  	{   uint64_t t = now_ns();
  		if (g_pi_last) { uint64_t r = (t - g_pi_last + g_panel_P / 2) / g_panel_P; g_pi_hist[r > 5 ? 5 : r]++; }
  		g_pi_last = t; if (g_tick_ns && t > g_tick_ns) { g_phase_sum += t - g_tick_ns; g_phase_n++; } }
+@@ -1880,9 +1908,98 @@
+ 	     g_map[0], g_mapsz[0] / 1e6, g_map[1], g_mapsz[1] / 1e6, g_map[2], g_mapsz[2] / 1e6);
+ 	g_rbt0 = t; g_cp = 0; g_cpbytes = 0; for (int i = 0; i < 8; i++) { g_map[i] = 0; g_mapsz[i] = 0; }
+ }
++// ---- smaller memory pool ----
++// SteamVR's compositor and its web UI process each allocate one 256 MB block of host-visible memory at the start and hand out pieces of it from
++// the bottom up.  The kernel driver keeps every page of it in RAM.  Measured with a game running: 83 MB used by the compositor, 0 by the web UI.
++// Here the block gets less real memory; the program still sees 256 MB of addresses, the rest being ordinary memory that costs nothing until
++// it is written.  The GPU cannot see that part, so a thread looks for writes to it and the next start then uses the full size again.
++// Off: /var/lib/q2/nopoolcut
++#define POOL_FULL (256ull << 20)
++static struct { VkDeviceMemory m; char *p; uint64_t real; } g_pool;
++static char g_poolflag[64];
++static uint64_t pool_size(void)
++{
++	static uint64_t v = 1;
++	if (v != 1) return v;
++	char c[32]; long n = 0; int f = open("/proc/self/comm", 0);
++	if (f >= 0) { n = read(f, c, sizeof c - 1); close(f); }
++	if (n > 0 && c[n - 1] == '\n') n--;
++	c[n > 0 ? n : 0] = 0;
++	uint64_t w = strstr(c, "vrcompositor") == c ? 160ull << 20 : strstr(c, "vrwebhelper") == c ? 32ull << 20 : 0;
++	if (w) {
++		if ((f = open("/var/lib/q2/nopoolcut", 0)) >= 0) { close(f); w = 0; }
++		snprintf(g_poolflag, sizeof g_poolflag, "/tmp/q2vr-pool-overrun-%s", c);
++		if ((f = open(g_poolflag, 0)) >= 0) { close(f); w = 0; qlog("memory pool: full size, more than the smaller one was needed before (%s)", g_poolflag); }
++	}
++	return v = w;
++}
++static void *pool_watch(void *x)
++{
++	(void)x;
++	static unsigned char vec[65536];
++	for (;;) {
++		struct qtimespec t = { 2, 0 }; nanosleep(&t, 0);
++		char *p = g_pool.p; uint64_t real = g_pool.real;
++		if (!p) continue;
++		uint64_t n = (POOL_FULL - real) >> 12;
++		if (syscall(232 /*mincore*/, p + real, POOL_FULL - real, vec)) continue;
++		for (uint64_t i = 0; i < n; i++) if (vec[i] & 1) {
++			qlog("memory pool: written at %llu MB, only %llu MB are real - the next start uses the full size", (unsigned long long)((real + (i << 12)) >> 20), (unsigned long long)(real >> 20));
++			int f = open(g_poolflag, 01 | 0100, 0644); if (f >= 0) close(f);
++			return 0;
++		}
++	}
++}
++static int pool_alloc(struct dev *d, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a, VkDeviceMemory *m)
++{
++	uint64_t real = pool_size();
++	if (!real || !d->placedmap || g_pool.m || ai->allocationSize != POOL_FULL || ai->memoryTypeIndex >= d->memprops.memoryTypeCount) return 0;
++	const VkMemoryPropertyFlags need = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++	if ((d->memprops.memoryTypes[ai->memoryTypeIndex].propertyFlags & need) != need) return 0;
++	for (const VkBaseInStructure *b = ai->pNext; b; b = b->pNext)
++		if (b->sType != VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO && b->sType != VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT) { qlog("memory pool: left alone, it has extra properties (%d)", (int)b->sType); return 0; }
++	char *p = mmap(0, POOL_FULL, 3, 0x4022 /*private, anonymous, no reserve*/, -1, 0);
++	if (p == (char *)-1) return 0;
++	VkMemoryAllocateInfo s = *ai; s.allocationSize = real;
++	VkResult r = d->AllocateMemory(d->dev, &s, a, m);
++	if (!r) {
++		VkMemoryMapPlacedInfoEXT pl = { .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_PLACED_INFO_EXT, .pPlacedAddress = p };
++		VkMemoryMapInfoKHR mi = { .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, .pNext = &pl, .flags = VK_MEMORY_MAP_PLACED_BIT_EXT, .memory = *m, .offset = 0, .size = real };
++		void *got = 0;
++		r = d->placedmap(d->dev, &mi, &got);
++		if (!r && got == p) {
++			g_pool.m = *m; g_pool.real = real; g_pool.p = p;
++			static int once; static qthread th; if (!once) { once = 1; pthread_create(&th, 0, pool_watch, 0); }
++			qlog("memory pool: 256 MB asked for, %llu MB real (type %u)", (unsigned long long)(real >> 20), ai->memoryTypeIndex);
++			return 1;
++		}
++		d->FreeMemory(d->dev, *m, a); *m = 0;
++	}
++	qlog("memory pool: the smaller one did not work (%d), using the full size", (int)r);
++	munmap(p, POOL_FULL);
++	return 0;
++}
++static VKAPI_ATTR void VKAPI_CALL q_FreeMemory(VkDevice dv, VkDeviceMemory m, const VkAllocationCallbacks *a)
++{
++	struct dev *d = dev_of(dv);
++	if (m && m == g_pool.m) { char *p = g_pool.p; g_pool.p = 0; g_pool.m = 0; munmap(p + g_pool.real, POOL_FULL - g_pool.real); }   // the driver unmaps its own part
++	d->FreeMemory(dv, m, a);
++}
++static VKAPI_ATTR void VKAPI_CALL q_UnmapMemory(VkDevice dv, VkDeviceMemory m)
++{
++	if (m && m == g_pool.m) return;   // stays mapped until it is freed
++	dev_of(dv)->UnmapMemory(dv, m);
++}
++static VKAPI_ATTR VkResult VKAPI_CALL q_BindBufferMemory(VkDevice dv, VkBuffer b, VkDeviceMemory m, VkDeviceSize off)
++{
++	struct dev *d = dev_of(dv);
++	if (m && m == g_pool.m) { static int n; VkMemoryRequirements q = { 0 }; d->GetBufferMemoryRequirements(dv, b, &q); if (n++ < 40) qlog("memory pool: buffer of %llu bytes at %llu", (unsigned long long)q.size, (unsigned long long)off); }
++	return d->BindBufferMemory(dv, b, m, off);
++}
+ static VKAPI_ATTR VkResult VKAPI_CALL q_MapMemory(VkDevice dv, VkDeviceMemory m, VkDeviceSize off, VkDeviceSize sz, VkMemoryMapFlags fl, void **pp)
+ {
+ 	struct dev *d = dev_of(dv);
++	if (m && m == g_pool.m) { *pp = g_pool.p + off; return VK_SUCCESS; }
+ 	if (rb_on()) {
+ 		pthread_mutex_lock(&g_mtl);
+ 		unsigned n = g_mtn < MAXMT ? g_mtn : MAXMT; int ty = 7; uint64_t size = 0;
+@@ -1987,6 +2104,7 @@
+ 	struct dev *d = dev_of(dv);
+ 	VkMemoryAllocateInfo fmc;
+ 	if (g_fm_idx != 0xffffffffu && ai->memoryTypeIndex == g_fm_idx) { fmc = *ai; fmc.memoryTypeIndex = g_fm_base; ai = &fmc; }   // facetmem: the extra type is the coherent type underneath
++	if (pool_alloc(d, ai, a, m)) { rb_note_alloc(d, *m, ai); return VK_SUCCESS; }
+ 	VkResult r = d->AllocateMemory(dv, ai, a, m);
+ 	if (!r) rb_note_alloc(d, *m, ai);   // desk-296
+ 	if (xt_on()) {
+@@ -2950,7 +3068,9 @@
+ 	VkDeviceCreateInfo c2 = *ci; c2.pQueueCreateInfos = qci; c2.queueCreateInfoCount = m;
+ 	// GPU-direct frames need VK_EXT_external_memory_host (+ external_memory); zero-copy into the display's buffers needs
+ 	// VK_KHR_external_memory_fd + VK_EXT_external_memory_dma_buf.  Add what the GPU has and the app did not enable.
+-	const char *dexts[72]; int hostimp = 0, dmabuf = 0, added = 0, fencefd = 0;
++	const char *dexts[80]; int placed = 0;
++	VkPhysicalDeviceMapMemoryPlacedFeaturesEXT plf = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT, .memoryMapPlaced = 1 };
++	int hostimp = 0, dmabuf = 0, added = 0, fencefd = 0;
+ 	if (ci->enabledExtensionCount < 64) {
+ 		uint32_t ne = 0; in->EnumerateDeviceExtensionProperties(pd, 0, &ne, 0);
+ 		VkExtensionProperties *ep = ne ? calloc(ne, sizeof *ep) : 0;
+@@ -2984,10 +3104,27 @@
+ 			c2.enabledExtensionCount = k; fencefd = 1;
+ 		}
+ 	}
++	if (pool_size() && ci->enabledExtensionCount < 64) {
++		uint32_t ne = 0; in->EnumerateDeviceExtensionProperties(pd, 0, &ne, 0);
++		VkExtensionProperties *ep = ne ? calloc(ne, sizeof *ep) : 0; int h1 = 0, h2 = 0, s1 = 0, s2 = 0;
++		if (ep && !in->EnumerateDeviceExtensionProperties(pd, 0, &ne, ep))
++			for (uint32_t i = 0; i < ne; i++) { if (!strcmp(ep[i].extensionName, "VK_KHR_map_memory2")) h1 = 1; if (!strcmp(ep[i].extensionName, "VK_EXT_map_memory_placed")) h2 = 1; }
++		free(ep);
++		uint32_t k = c2.enabledExtensionCount;
++		if (h1 && h2) {
++			if (c2.ppEnabledExtensionNames != dexts) { for (uint32_t i = 0; i < k; i++) dexts[i] = c2.ppEnabledExtensionNames[i]; c2.ppEnabledExtensionNames = dexts; }
++			for (uint32_t i = 0; i < k; i++) { if (!strcmp(dexts[i], "VK_KHR_map_memory2")) s1 = 1; if (!strcmp(dexts[i], "VK_EXT_map_memory_placed")) s2 = 1; }
++			if (!s2) {
++				if (!s1) dexts[k++] = "VK_KHR_map_memory2";
++				dexts[k++] = "VK_EXT_map_memory_placed"; c2.enabledExtensionCount = k;
++				plf.pNext = (void *)c2.pNext; c2.pNext = &plf; placed = 1; added = 1;
++			}
++		}
++	}
+ 	VkResult r = create(pd, &c2, a, out);
+ 	if (r && added) {   // retry without our extensions rather than fail the compositor
+ 		qlog("vkCreateDevice with the added memory extensions failed (%d) - retrying without them", (int)r);
+-		c2.enabledExtensionCount = ci->enabledExtensionCount; c2.ppEnabledExtensionNames = ci->ppEnabledExtensionNames; hostimp = 0; dmabuf = 0; fencefd = 0;
++		c2.enabledExtensionCount = ci->enabledExtensionCount; c2.ppEnabledExtensionNames = ci->ppEnabledExtensionNames; hostimp = 0; dmabuf = 0; fencefd = 0; c2.pNext = ci->pNext; placed = 0;
+ 		r = create(pd, &c2, a, out);
+ 	}
+ 	if (r) { qlog("vkCreateDevice failed below the layer: %d", (int)r); return r; }
+@@ -3022,6 +3159,7 @@
+ 	F(UpdateDescriptorSetWithTemplateKHR) F(CmdDraw) F(CmdDrawIndexed) F(CmdDrawIndirect) F(CmdDrawIndexedIndirect)
+ #undef F
+ 	in->GetPhysicalDeviceMemoryProperties(pd, &d->memprops);
++	if (placed) d->placedmap = (PFN_vkMapMemory2KHR)gdpa(*out, "vkMapMemory2KHR");
+ 	d->cpufence = fencefd && d->ImportFenceFdKHR && envi("Q2VR_CPUFENCE", 1);
+ 	qlog("vsync / acquire fences: %s", d->cpufence ? "signalled from the CPU (sync_fd import)" : "queue submits");
+ 	d->hostimp = hostimp;
+@@ -3080,7 +3218,7 @@
+ 	E(WaitForPresentKHR) E(GetSwapchainStatusKHR) E(GetRefreshCycleDurationGOOGLE) E(GetPastPresentationTimingGOOGLE)
+ 	E(ReleaseSwapchainImagesEXT) E(WaitForFences) E(DestroyFence)
+ E(GetBufferMemoryRequirements) E(GetBufferMemoryRequirements2) E(GetBufferMemoryRequirements2KHR) E(GetImageMemoryRequirements) E(GetImageMemoryRequirements2) E(GetImageMemoryRequirements2KHR)
+-E(CreateSampler) E(AllocateMemory) E(MapMemory) E(CmdCopyImageToBuffer) E(BindImageMemory) E(BindImageMemory2) E(BindImageMemory2KHR) E(GetMemoryFdKHR)
++E(CreateSampler) E(AllocateMemory) E(FreeMemory) E(UnmapMemory) E(BindBufferMemory) E(MapMemory) E(CmdCopyImageToBuffer) E(BindImageMemory) E(BindImageMemory2) E(BindImageMemory2KHR) E(GetMemoryFdKHR)
+ };
+ static const struct fn instance_fns[] = {
+ 	E(CreateInstance) E(DestroyInstance) E(CreateDevice) E(EnumerateInstanceLayerProperties) E(EnumerateInstanceExtensionProperties)
 --- a/q2warp.comp
 +++ b/q2warp.comp
 @@ -15,7 +15,7 @@

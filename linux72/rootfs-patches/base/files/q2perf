@@ -1,0 +1,20 @@
+#!/bin/bash
+# q2perf - processor time goes to the picture and the tracking first (q2-perf.service).  Off: touch /var/lib/q2/noperf, then restart
+#   - SteamVR's compositor and server, and Meta's tracker: more processor time.  No memory is reserved for them: with that (MemoryLow,
+#     MemorySwapMax=0) and swappiness 180 there was too little left for a game, and the headset only read the same files again and again
+#   - while SteamVR has the screen, the copy loop of the hidden flat desktop is paused (40 % of a core)
+[ -e /var/lib/q2/noperf ] && exit 0
+echo "4 4 1 7" > /proc/sys/kernel/printk    # not every kernel message onto the hidden text console; the log keeps them all
+systemctl set-property --runtime q2-island.service MemoryLow=0 MemorySwapMax=infinity CPUWeight=500
+PAUSED=; DONE=
+resume() { [ -z "$PAUSED" ] || { pkill -CONT -x q2blit; PAUSED=; echo "flat desktop on"; }; }
+trap 'resume; exit 0' TERM INT
+while :; do
+  if [ "$(cat /tmp/q2vr/state 2>/dev/null)" = running ]; then
+    [ -n "$PAUSED" ] || echo "flat desktop paused"
+    pkill -STOP -x q2blit; PAUSED=1
+    P=$(pgrep -o -x vrcompositor); G=$(sed -n 's/^0:://p' "/proc/$P/cgroup" 2>/dev/null); G=${G##*/}
+    case "$G" in "$DONE"|"") ;; session-*.scope) systemctl set-property --runtime "$G" MemoryLow=0 MemorySwapMax=infinity CPUWeight=500 && { DONE=$G; echo "SteamVR first: $G"; } ;; esac
+  else resume; fi
+  sleep 3 & wait $!
+done

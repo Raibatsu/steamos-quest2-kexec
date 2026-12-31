@@ -1,0 +1,11 @@
+[Unit]
+Description=Quest 2: processor time for the picture and the tracking first
+After=q2-swap.service
+
+[Service]
+ExecStart=/usr/bin/q2perf
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
