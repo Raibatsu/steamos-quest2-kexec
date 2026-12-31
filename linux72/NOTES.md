@@ -464,3 +464,12 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
 - **Lens position:** an AS5510 magnetic sensor at 0x56 on i2c13 (a94000), powered by L10A at 2.96 V (Meta: `hollywood-evt.dtsi`, `drivers/staging/oculus/as5510.c`, `ro.iad.sysfs_nodes`).
   The other sensor Meta lists, `ipd_sensor` on the PM8150B, is not connected on this headset (about 16 mV at every position). Readings here: 283, 515 and 749 for positions 1, 2 and 3. `q2lens` turns them into `ipdpos` and `ipdmm`.
 - **Never read `/sys/bus/nvmem/devices/qfprom*/nvmem`:** parts of the fuse area are locked, and reading them crashes the kernel at once.
+- **GPU above 587 MHz** (`q2gpu`, `patches/gpu-undervolt.patch`): Quest OS stops at 587 MHz (`gpu_available_frequencies`); 670 MHz is Qualcomm's next step for the Adreno 650. KonaBess-style tools flash the boot partition
+  and need an unlocked bootloader; here the device tree is ours, so nothing is flashed. In Steam's menu: compositor 9.5-9.6 -> 8.6 ms, 1-3 C warmer, about 0.05 W more. `gpu_undervolt` lowers the GPU core voltage by whole
+  levels (670 MHz: level 256 instead of 320). One step lower: 8.7-8.8 W for the whole headset instead of 8.9-9.0, one SteamVR start each, so the saving is not certain. No GPU errors within a few minutes in the menu; games are untested.
+  Default: 587 MHz, normal voltage. `q2gpu keep` stores another choice.
+- **Speakers:** the CM710x level went back to 67 at every start; Quest OS uses 87 (15 dB louder). Now 87, with the volume at 60 % the first time. The microphone delivers only silence.
+- **No sound at all, although every switch, clock and pin looked right:** Quest OS leaves the CM710x in DSP mode, where registers 0-4 are a
+  window into its DSP's memory. The driver's set-up is written for a chip fresh out of reset, so after the kexec it went to the wrong place and
+  the chip stayed as Quest OS left it. `cm710x_codec_probe` now pulls the reset line (gpio148) first. Confirmed by ear on the first start with it.
+  Do not unbind/rebind the sound drivers by hand: a failed probe leaves its PM notifier registered and the next bind crashes the kernel.

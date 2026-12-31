@@ -1,0 +1,17 @@
+#!/bin/bash
+# q2gpu                     show speed, limit, voltage steps and temperature
+# q2gpu mhz 587|670         highest speed: 587 is Quest OS' limit, 670 is faster and hotter. Works at once
+# q2gpu undervolt 0..3      voltage steps below normal (0 = normal): cooler, but may crash. Used from the next SteamVR start (q2picture restart)
+# q2gpu keep                use the current choice after every restart too. Without this, a restart brings back the last kept one
+D=/var/lib/q2; F=/sys/class/devfreq/3d00000.gpu; V=/sys/module/msm/parameters/gpu_undervolt
+[ "$(id -u)" = 0 ] || [ $# = 0 ] || exec sudo "$0" "$@"
+mhz() { echo $(( $(cat $F/$1) / 1000000 )); }
+case "${1:-}" in
+  "") for z in /sys/class/thermal/thermal_zone*; do [ "$(cat $z/type)" = gpu-top-thermal ] && T=$(( $(cat $z/temp) / 1000 )); done
+      echo "GPU: $(mhz cur_freq) MHz now, at most $(mhz max_freq) MHz, voltage $(cat $V) step(s) below normal, $T C" ;;
+  mhz) case "${2:-}" in 587|670) echo $(($2 * 1000000)) > $F/max_freq && echo "at most $(mhz max_freq) MHz" ;; *) echo "choose 587 or 670"; exit 2 ;; esac ;;
+  undervolt) case "${2:-}" in 0|1|2|3) echo "$2" > $V && echo "$2 step(s) below normal, from the next SteamVR start (q2picture restart)" ;; *) echo "choose 0 to 3"; exit 2 ;; esac ;;
+  keep) echo "$(mhz max_freq)" > $D/gpumhz; cat $V > $D/gpuundervolt; echo "kept: $(cat $D/gpumhz) MHz, $(cat $D/gpuundervolt) step(s) below normal" ;;
+  boot) M=$(cat $D/gpumhz 2>/dev/null); [ "$M" = 670 ] || M=587; U=$(cat $D/gpuundervolt 2>/dev/null); "$0" mhz $M; "$0" undervolt "${U:-0}" ;;
+  *) sed -n '2,5s/^# //p' "$0"; exit 2 ;;
+esac

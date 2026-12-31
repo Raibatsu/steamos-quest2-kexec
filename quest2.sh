@@ -104,6 +104,7 @@ step_kernel() {
   quiet kernel git apply "$L72/patches/audio-charger-kbuild.patch"
   quiet kernel git apply "$L72/patches/cdsp-bus-vote.patch"
   quiet kernel git apply "$L72/patches/adc5-lens-position.patch"
+  quiet kernel git apply "$L72/patches/gpu-undervolt.patch"
   cp "$L72"/dts/* $Q/
   cp "$L72/hollywood-kexec.config" arch/arm64/configs/
   cp "$L72/drivers/panel-oculus-hollywood-jdi.c" drivers/gpu/drm/panel/

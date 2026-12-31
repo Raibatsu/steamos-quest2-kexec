@@ -62,7 +62,7 @@ def write(name, text):
 
 def main():
     a = sys.argv[1:]; f = sensor()
-    if not f: print('no lens sensor (it needs the newer kernel)'); return 0 if a == ['run'] else 1
+    if not f and a != ['run']: print('no lens sensor'); return 1
     if not a:
         v = read(f); c = cal(); print('sensor %g, position %s, taught %s' % (v, position(v, c) or 'unknown', c or 'nothing yet'))
     elif len(a) == 2 and a[0] == 'set' and a[1] in ('1', '2', '3'):
@@ -70,6 +70,9 @@ def main():
     elif a == ['run']:
         last = seen = None
         while True:
+            while not isinstance(f, Hall) and time.clock_gettime(time.CLOCK_BOOTTIME) < 240:    # its bus starts together with the sound, a minute or more after boot
+                time.sleep(3); f = sensor()
+            if not f: print('no lens sensor'); return 0
             time.sleep(0.5)
             try: p = position(read(f), cal())
             except (OSError, ValueError): continue

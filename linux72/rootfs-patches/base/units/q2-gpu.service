@@ -1,0 +1,10 @@
+[Unit]
+Description=Quest 2: GPU speed limit and voltage
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/q2gpu boot
+
+[Install]
+WantedBy=multi-user.target

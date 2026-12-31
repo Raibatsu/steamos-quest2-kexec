@@ -70,10 +70,10 @@ Status: 2026-12-31, tested on one headset. Steam's menu works in VR and the firs
 | SteamVR and Steam's menu | ✅ A steady 72 frames/s in Steam's menu |
 | Games | 🔄 Celeste runs. Others are untested. SteamVR crashed once shortly after a game start; cause unknown |
 | Refresh rate | ✅ 72 and 90 Hz. 🔄 120 Hz is built with Quest OS' own screen settings, but not tried yet |
-| GPU, all 8 CPU cores, fan | ✅ |
+| GPU, all 8 CPU cores, fan | ✅ The GPU can run at 670 MHz instead of Quest OS' limit of 587: `q2gpu mhz 670` in `./quest2.sh shell` (`q2gpu` shows all choices) |
 | Head and controller tracking | ✅ Position and rotation, by Meta's own tracker, which runs from the headset's own system partitions |
 | Lens distance | ✅ The eye distance follows the lenses (58, 63 or 68 mm). Teach it once: put the lenses at position 1 and run `q2lens set 1` in `./quest2.sh shell`, then the same for 2 and 3. The lens correction for a new position starts with the next SteamVR start |
-| Speakers | 🔄 They work, but are too quiet even at full volume |
+| Speakers | ✅ Working |
 | Volume and power buttons | 🔄 The volume buttons are set to change the volume, not yet confirmed by ear. Holding power for 3 seconds shuts down |
 | Wi-Fi | ✅ Reconnects by itself after a restart |
 | Bluetooth | ✅ Starts; pairing is untested |
@@ -181,7 +181,7 @@ The kernel source is in `src/linux` and its build folder is `build/linux`. The s
 | [`BOOT_NEXT_TIME.md`](BOOT_NEXT_TIME.md) | Booting by hand, step by step |
 | [`DEVLOG.md`](DEVLOG.md) | The full history, including what failed |
 
-**Good places to help:** testing games, performance, louder speakers, sleep, and the microphone.
+**Good places to help:** testing games, performance, sleep, and the microphone.
 
 <details>
 <summary><b>Technical background: why kexec was hard on this headset</b></summary>

@@ -1549,11 +1549,30 @@ static int cm710x_pm_notify(struct notifier_block *nb,
 	return 0;
 }
 
+static const struct regmap_config cm710x_virt_regmap_config;
+
 static int cm710x_codec_probe(struct snd_soc_component *component)
 {
 	int ret;
 	struct cm710x_codec_priv *cm710x_codec =
 		snd_soc_component_get_drvdata(component);
+
+	/*
+	 * Quest OS leaves the chip in DSP mode, where registers 0-4 are a window into the DSP's memory. The set-up below is written for a chip
+	 * fresh out of reset, so after a kexec most of it went nowhere and the chip stayed as Quest OS left it. Pull its reset line first.
+	 */
+	if (!IS_ERR_OR_NULL(cm710x_codec->pin_suspend)) {
+		ret = pinctrl_select_state(cm710x_codec->pinctrl,
+				cm710x_codec->pin_suspend);
+		if (ret)
+			dev_err(cm710x_codec->dev, "cannot reset the CM710x: %d\n", ret);
+		msleep(20);
+	}
+	cm710x_codec->bDspMode = false;
+	ret = regmap_reinit_cache(cm710x_codec->virt_regmap,
+			&cm710x_virt_regmap_config);
+	if (ret)
+		return ret;
 
 	ret = pinctrl_select_state(cm710x_codec->pinctrl,
 			cm710x_codec->pin_default);

@@ -1,0 +1,71 @@
+GPU voltage a few steps below normal, chosen at run time: /sys/module/msm/parameters/gpu_undervolt (0 = normal). Used by q2gpu.
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -11,6 +11,7 @@
+ #include <linux/pm_opp.h>
+ #include <soc/qcom/cmd-db.h>
+ #include <soc/qcom/tcs.h>
++#include <dt-bindings/power/qcom,rpmhpd.h>
+ #include <drm/drm_gem.h>
+ #include <linux/firmware/qcom/qcom_scm_addon.h>
+ 
+@@ -20,6 +21,8 @@
+ #include "msm_gpu_trace.h"
+ #include "msm_mmu.h"
+ 
++static int a6xx_gmu_rpmh_votes_init(struct a6xx_gmu *gmu);
++
+ static void a6xx_gmu_fault(struct a6xx_gmu *gmu)
+ {
+ 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+@@ -1382,6 +1385,9 @@
+ 	if (ret)
+ 		goto disable_irq;
+ 
++	/* gpu_undervolt may have changed */
++	a6xx_gmu_rpmh_votes_init(gmu);
++
+ 	ret = a6xx_hfi_start(gmu, status);
+ 	if (ret)
+ 		goto disable_irq;
+@@ -1724,6 +1730,14 @@
+ 	return val;
+ }
+ 
++/*
++ * Quest 2: ask for a GPU core voltage this many steps below the normal one for each frequency. The voltage controller only knows fixed levels.
++ * Takes effect when the GPU wakes up the next time. The lowest working level is never undercut.
++ */
++static unsigned int gpu_undervolt;
++module_param(gpu_undervolt, uint, 0644);
++MODULE_PARM_DESC(gpu_undervolt, "GPU voltage steps below normal (0-3)");
++
+ static int a6xx_gmu_rpmh_arc_votes_init(struct device *dev, u32 *votes,
+ 		unsigned long *freqs, int freqs_count,
+ 		const char *pri_id, const char *sec_id)
+@@ -1789,11 +1803,25 @@
+ 			}
+ 		}
+ 
++		/* only the core voltage; the memory rail (secondary) stays where it belongs for this frequency */
++		if (level && !strcmp(pri_id, "gfx.lvl")) {
++			for (j = min(READ_ONCE(gpu_undervolt), 3u); j > 0 && pindex > 1 && pri[pindex - 1] >= RPMH_REGULATOR_LEVEL_LOW_SVS; j--)
++				pindex--;
++		}
++
+ 		/* Construct the vote */
+ 		votes[i] = ((pri[pindex] & 0xffff) << 16) |
+ 			(sindex << 8) | pindex;
+ 	}
+ 
++	if (!strcmp(pri_id, "gfx.lvl")) {
++		static unsigned int shown = ~0u;
++
++		for (i = 1; shown != gpu_undervolt && i < freqs_count; i++)
++			dev_info(dev, "GPU %lu MHz: voltage level %u\n", freqs[i] / 1000000, votes[i] >> 16);
++		shown = gpu_undervolt;
++	}
++
+ 	return 0;
+ }
+ 

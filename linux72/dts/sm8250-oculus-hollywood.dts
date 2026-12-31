@@ -418,7 +418,11 @@
 };
 
 &gpu_opp_table {
-	/delete-node/ opp-670000000;
+	/* Above Quest OS' limit of 587 MHz; Qualcomm's next step for this GPU. Off by default: q2-gpu.service limits the GPU to 587 MHz */
+	opp-670000000 {
+		opp-peak-kBps = <8171875>;
+		opp-supported-hw = <0xf>;
+	};
 
 	opp-587000000 {
 		opp-peak-kBps = <8171875>;
