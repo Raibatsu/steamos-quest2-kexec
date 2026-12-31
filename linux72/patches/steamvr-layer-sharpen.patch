@@ -17,6 +17,39 @@
  static void tw_pose_l(struct swapchain *c, uint32_t i, int kk)
  {
  	static int on = -1, tofs, gpu_ns, scan_ns; static uint64_t n, miss, nopose; static double asum, amax; static uint64_t tlog;
+@@ -1698,12 +1706,31 @@
+ 	do r = acq_retry(d->AcquireNextImage2KHR(dv, ai, i), ai->timeout, t0, &n); while (r == VK_NOT_READY && ai->timeout);
+ 	return r;
+ }
++// Steam's web UI (Chromium) ends its GPU process when a present returns OUT_OF_DATE, and the menu goes away for seconds.  gamescope's
++// WSI layer returns that whenever a menu window changes its size.  SUBOPTIMAL says the same thing without being fatal.
++static int in_webhelper(void)
++{
++	static int on = -1;
++	if (on >= 0) return on;
++	char c[32]; long n = 0; int f = open("/proc/self/comm", 0);
++	if (f >= 0) { n = read(f, c, sizeof c - 1); close(f); }
++	c[n > 0 ? n : 0] = 0;
++	return on = strstr(c, "steamwebhelper") == c;
++}
++static VkResult soften_present(VkResult r, const VkPresentInfoKHR *pi)
++{
++	static int cnt;
++	if (r != VK_ERROR_OUT_OF_DATE_KHR || !in_webhelper()) return r;
++	if (pi->pResults) for (uint32_t k = 0; k < pi->swapchainCount; k++) if (pi->pResults[k] == VK_ERROR_OUT_OF_DATE_KHR) pi->pResults[k] = VK_SUBOPTIMAL_KHR;
++	if (cnt++ < 200) qlog("web UI: present was out of date (%d), passed on as suboptimal", cnt);
++	return VK_SUBOPTIMAL_KHR;
++}
+ static VKAPI_ATTR VkResult VKAPI_CALL q_QueuePresentKHR(VkQueue q, const VkPresentInfoKHR *pi)
+ {
+ 	struct dev *d = dev_of(q);
+ 	int ours = 0;
+ 	for (uint32_t k = 0; k < pi->swapchainCount; k++) if (sc_of(pi->pSwapchains[k])) ours++;
+-	if (!ours) { struct qlk_e *L = qlk(q, "present (not ours)"); VkResult r = d->QueuePresentKHR(q, pi); qulk(L); return r; }
++	if (!ours) { struct qlk_e *L = qlk(q, "present (not ours)"); VkResult r = d->QueuePresentKHR(q, pi); qulk(L); return soften_present(r, pi); }
+ 	{   uint64_t t = now_ns();
+ 		if (g_pi_last) { uint64_t r = (t - g_pi_last + g_panel_P / 2) / g_panel_P; g_pi_hist[r > 5 ? 5 : r]++; }
+ 		g_pi_last = t; if (g_tick_ns && t > g_tick_ns) { g_phase_sum += t - g_tick_ns; g_phase_n++; } }
 --- a/q2warp.comp
 +++ b/q2warp.comp
 @@ -15,7 +15,7 @@

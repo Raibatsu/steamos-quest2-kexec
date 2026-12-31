@@ -385,6 +385,7 @@ Tool: static aarch64 strace 6.12 (built from the official release, kept in /mnt/
 - **Microphone:** in Horizon, Horizon "doesn't hear" the user (user report, headset on a desk). Its HAL does open capture (device `handset-mic-aec-ns`, 3071 capture reads) and sets `MIC DSP Skip AEC`. Horizon has an off-body mute setting (`obtain_mute_when_off_body=1`), so this may just be the proximity sensor. To settle it, test PRI_MI2S_TX capture under Linux (arecord level) with the headset worn/near the mouth.
 
 ## Microphone (2026-11-25): capture path runs, the mic delivers digital zeros - in Horizon too
+**Outdated: the microphone works since the CM710x reset fix, see "Microphone" near the end of this file.**
 - Horizon: the user speaks and Horizon "doesn't hear" them, also through a 3.5 mm headset mic. Its HAL does open the capture PCM (`handset-mic-aec-ns`).
 - Linux: after patching `sound/soc/qcom/sm8250.c` to set the I2S bit clock for `PRIMARY_MI2S_TX` too (capture-only streams had no clock: `arecord` died with EIO; patch in `drivers/audio/sm8250.c`), `arecord -D hw:0,1 -f S16_LE -r 48000 -c 2` runs and records, but every sample is exactly 0 (2.1 M frames, both channels, through claps and speech), also with Meta's complete mic path (`mixer_paths.xml` default-mic + handset-mic-aec-ns: Mic Switch 1 1, Mic DSP Enable 1, Bypass 0, AEC 1, NR values; `q2audio capture` applies it) and PRIM_MI2S_TX Channels still stereo (Meta uses One).
 - The CM710x answers on I2C (codec id 0x0231, DSP fw 0x00210204) and its firmware downloads. A working mic would show at least a noise floor, so the CM710x is not putting data on SD0 (gpio139). Same symptom under Horizon points at the headset's mic hardware / the CM710x mic front end, not at our port. Untested: mono capture (`PRIM_MI2S_TX Channels` = One), the 3.5 mm headset mic under Linux (AMIC path), measuring gpio139 activity.
@@ -447,7 +448,15 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
   vrcompositor crashed at start with an older Steam still running.
 - **72 Hz:** second mode in the panel driver (6144 lines instead of 4916, Quest OS' own timing); `q2kms hz 72` switches to it.
 - **120 Hz:** third mode, from Quest OS' `hollywood-dsi-panel-jdi-dsc-4k-120Hz-video.dtsi`: the same clock and line time, 3686 lines, back porch 7, and panel commands F1/BE plus its own values for
-  B9 and C0. A mode change restarts the panel, so the driver sends the commands for the new rate then. Not yet tried on the headset.
+  B9 and C0. A mode change restarts the panel, so the driver sends the commands for the new rate then.
+  Tried on 2026-12-31: **black screen.** Vblanks and page flips went on, but the DSI video engine had stopped ("wait for video done timed out"). It is not known whether
+  going back to 72 Hz was enough or a restart was needed. The first warning is `low vbp+vfp may lead to perf issues`: 22 lines between frames, the display engine wants 24 to fetch ahead. Whether that is the cause is not proven.
+  The panel commands and the backlight formula match Meta's. `q2picture` refuses 120 for now. The menu needs 8.6 ms of GPU time at 670 MHz and 120 Hz allows 8.3.
+- **Brightness at 72 Hz:** writing it fails every time (`BLU 0xB9 ... -110`) while the picture is fine; at 90 Hz it works. Cause not looked into yet, so do not use it as a test for a stuck screen link.
+- **Smaller picture, enlarged by the screen hardware** (`/var/lib/q2/panelscale`, percent): never worked before, because this kernel comes from Valve's for the Steam Frame and keeps all four layers that can
+  enlarge (VIG0-3) for its lens colour correction. `msm.dpu_use_planar_cac=0` on the command line frees them. 72 Hz, GPU time of the compositor: 8.7 ms at 100 %, 7.2 ms at 75 %.
+  `patches/dpu-sharpen.patch`: the same hardware has a sharpener ("detail enhancer"), settings in `/sys/module/msm/parameters/dpu_sharpen`, off by default, good values not found yet.
+  Do not try to read the scaled picture back through the writeback connector on the second CRTC while SteamVR runs: the headset froze at once.
 - **Sharpening** (`q2picture sharpen 0..100`, `patches/steamvr-layer-sharpen.patch`): a contrast-adaptive pass inside the shader that copies the finished picture to the screen buffer, so there is no extra
   pass over memory. It works on green only with gathers, as Snapdragon GSR does. Reading all colours of all neighbours cost 20 more dropped frames out of 128. `Q2VR_TW=2` is now the default.
 - **RAM Quest OS still uses at the jump** (`inherit=1`, `qkx_inherit()` in loader.c): only pages whose type proves that they are ordinary memory, checked again
@@ -468,7 +477,15 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
   and need an unlocked bootloader; here the device tree is ours, so nothing is flashed. In Steam's menu: compositor 9.5-9.6 -> 8.6 ms, 1-3 C warmer, about 0.05 W more. `gpu_undervolt` lowers the GPU core voltage by whole
   levels (670 MHz: level 256 instead of 320). One step lower: 8.7-8.8 W for the whole headset instead of 8.9-9.0, one SteamVR start each, so the saving is not certain. No GPU errors within a few minutes in the menu; games are untested.
   Default: 587 MHz, normal voltage. `q2gpu keep` stores another choice.
-- **Speakers:** the CM710x level went back to 67 at every start; Quest OS uses 87 (15 dB louder). Now 87, with the volume at 60 % the first time. The microphone delivers only silence.
+- **Speakers:** the CM710x level went back to 67 at every start; Quest OS uses 87 (15 dB louder). Now 87, with the volume at 60 % the first time. 
+- **Microphone:** works since the CM710x is reset at the start (next point). `q2audio capture` uses the direct path (`Mic DSP Bypass`); the chip's voice-processing path still gives silence. Noise -58 dBFS, speech about -42 dBFS
+  before the +15 dB that `q2audio` adds. SteamOS uses it as the default input.
+- **Steam's menu reacted seconds late:** 94-97 % of the time of Steam's drawing process (steamwebhelper, `--type=gpu-process`) went into `find_next_res`. Every GPU buffer allocation calls `dma_max_mapping_size` ->
+  `dma_direct_all_ram_mapped`, which walks all pieces of RAM and starts from the beginning of the list for each one. After the kexec there are over 4000 pieces (`grep -c 'System RAM' /proc/iomem`).
+  `patches/dma-ram-check.patch` first checks whether one range covers all of the RAM. The process then needed 13 s of CPU time in the first minute instead of 46 s in about 80 s.
+- **Steam's menu disappeared for seconds:** Chromium ends its GPU process when `vkQueuePresentKHR` returns OUT_OF_DATE (`cef_log.txt`: `failed: -1000001004`), and gamescope's WSI layer returns that when a window changes its size.
+  Our SteamVR layer turns it into SUBOPTIMAL for steamwebhelper only. Three crashes in five minutes before; none in the eight minutes after, with one conversion logged (`/tmp/q2vrdisplay-<pid>.log`).
+- **Still open:** stutter in a session with the menu and Celeste (15 dropped frames per second on average). Swapping was heavy in 161 of 279 samples, and `q2blit` keeps drawing the hidden flat desktop with about 40 % of a core.
 - **No sound at all, although every switch, clock and pin looked right:** Quest OS leaves the CM710x in DSP mode, where registers 0-4 are a
   window into its DSP's memory. The driver's set-up is written for a chip fresh out of reset, so after the kexec it went to the wrong place and
   the chip stayed as Quest OS left it. `cm710x_codec_probe` now pulls the reset line (gpio148) first. Confirmed by ear on the first start with it.

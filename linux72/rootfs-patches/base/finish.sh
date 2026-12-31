@@ -17,6 +17,8 @@ install -m 755 "$B/libq2vrdisplay.so" "$R/usr/share/q2vr/"    # with sharpening 
 mkdir -p "$R/var/lib/q2"; [ -e "$R/var/lib/q2/overlayq" ] || echo 2 > "$R/var/lib/q2/overlayq"
 # 72 Hz gives the GPU 13.9 ms per frame, which leaves room for a sharper picture: 1620x1736 per eye instead of 1440x1542 costs about 0.6 ms
 [ -e "$R/var/lib/q2/vrhz" ] || echo 72 > "$R/var/lib/q2/vrhz"; [ -e "$R/var/lib/q2/vrscale" ] || echo 1.27 > "$R/var/lib/q2/vrscale"
+# the last step to the screen at 75 % size, enlarged by the screen hardware (needs msm.dpu_use_planar_cac=0): 7.1 instead of 8.7 ms per frame; sharpening makes up for the softness
+[ -e "$R/var/lib/q2/panelscale" ] || echo 75 > "$R/var/lib/q2/panelscale"; [ -e "$R/var/lib/q2/sharpen" ] || echo 40 > "$R/var/lib/q2/sharpen"
 
 install -D -m 644 "$P/base/files/50-q2-volume.conf" "$R/etc/wireplumber/wireplumber.conf.d/50-q2-volume.conf"
 

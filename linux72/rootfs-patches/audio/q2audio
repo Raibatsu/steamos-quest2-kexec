@@ -3,7 +3,7 @@
 #   q2audio start              start the ADSP (its firmware is requested before the root filesystem exists, so it must be started after boot) and wait for the card
 #   q2audio speaker [vol]      route playback to the speakers  (Horizon: Speaker Switch / OUTPUT MIX SPK Switch; vol = CM710x "Speaker Volume", default 40, Horizon uses 87)
 #   q2audio headphones [vol]   route playback to the 3.5 mm jack (Horizon: Headphone Switch, OUTPUT MIX HP Switch, AK4331 HPL/HPR DAC mixers; default 40, Horizon 85)
-#   q2audio capture            route the microphone: PRI_MI2S_TX -> MultiMedia2 capture, then `arecord -D hw:0,1 -f S16_LE -r 48000 -c 2 -d 3 /tmp/mic.wav`
+#   q2audio capture            switch the microphone on; SteamOS sees it as "Quest 2 microphone". Test: `arecord -D hw:0,1 -f S16_LE -r 48000 -c 2 -d 3 /tmp/mic.wav`
 #   q2audio status             show the key controls
 # Volumes are on the codec's own scale: start LOW (a -24 dBFS tone at 87 was "loud as hell" on the speakers). Playback: `aplay -D hw:0,0 file.wav` (48 kHz S16 stereo).
 C=0
@@ -13,7 +13,7 @@ case "$1" in
     # not at boot: see drivers/q2late.c
     for n in /soc@0/geniqup@9c0000/spi@988000 /soc@0/dma-controller@a00000 /soc@0/geniqup@ac0000 /sound; do [ -e /sys/kernel/q2late/start ] && echo $n > /sys/kernel/q2late/start; done
     echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null
-    i=0; while [ $i -lt 40 ]; do grep -q Quest2 /proc/asound/cards 2>/dev/null && { echo "card Quest2 is up"; "$0" speaker 87; "$0" session & exit 0; }; sleep 1; i=$((i+1)); done
+    i=0; while [ $i -lt 40 ]; do grep -q Quest2 /proc/asound/cards 2>/dev/null && { echo "card Quest2 is up"; "$0" speaker 87; "$0" capture; "$0" session & exit 0; }; sleep 1; i=$((i+1)); done
     echo "q2audio: the Quest2 card did not appear (is /lib/firmware/qcom/sm8250/hollywood/adsp.mdt there?)" >&2; exit 1 ;;
   session)
     # PipeWire looks at the card the moment it appears, before the speakers are connected to it, finds no output and gives up: let it look again.
@@ -29,6 +29,9 @@ case "$1" in
     # the speaker chip is 15 dB louder than in earlier versions (87 instead of 67, as Quest OS has it): start at a moderate volume once, then keep what the user sets
     [ -e /var/lib/q2/speaker87 ] || { as pactl set-sink-volume "$o" 60% && touch /var/lib/q2/speaker87; }
     as pactl list short modules | awk '/sink_name=q2_silent/ {print $1}' | while read -r m; do as pactl unload-module "$m"; done
+    # the microphone is the card's second device, which PipeWire does not look at
+    as pactl list short sources | grep -q q2_mic || as pactl load-module module-alsa-source device=hw:0,1 source_name=q2_mic format=s16le rate=48000 channels=2 source_properties="device.description='Quest 2 microphone'" >/dev/null
+    as pactl set-default-source q2_mic
     echo "speakers are the default output" ;;
   speaker)
     v=${2:-40}
@@ -51,11 +54,10 @@ case "$1" in
     set_ "Headphone Volume" $v,$v ;;
   capture)
     set_ "MultiMedia2 Mixer PRI_MI2S_TX" 1
-    # Meta's mixer_paths.xml: default-mic + handset-mic-aec-ns
-    set_ "Mic Switch" 1,1
-    set_ "Mic DSP Enable" 1; set_ "Mic DSP Bypass" 0
-    set_ "Mic DSP AEC" 1; set_ "MIC DSP MaxNR for AEC" 0; set_ "MIC DSP TBrrLow" 6
-    set_ "MIC DSP MaxNR for BeamForming" 10362; set_ "MIC DSP BeamForming Beam width mode" 2 ;;
+    # past the chip's voice processing (Meta's handset-mic-aec-ns path), which gives only silence here
+    set_ "Mic DSP AEC" 0; set_ "Mic DSP Enable" 0; set_ "Mic DSP Bypass" 1
+    set_ "MIC Volume" 88,88    # +15 dB on Quest OS' 68: speech was at -42 dBFS
+    set_ "Mic Switch" 1,1 ;;
   status)
     amixer -c $C contents 2>/dev/null | grep -A2 -E "name='(Speaker|Headphone|OUTPUT MIX|Playback From|Mic Switch|Mic DSP|PRI_MI2S_RX Audio Mixer MultiMedia1|MultiMedia2 Mixer PRI_MI2S_TX|AK4331 (HP|PLL|BICK|MCKI|Digital Output))" | grep -v "^--" | paste - - - | sed 's/numid=[0-9]*,iface=[A-Z]*,//' | cut -c1-150 ;;
   *) sed -n 2,10p "$0"; exit 1 ;;

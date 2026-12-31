@@ -1,13 +1,13 @@
 #!/bin/bash
 # q2picture                 show the settings
-# q2picture hz 72|90|120    refresh rate of the screen (restarts SteamVR)
+# q2picture hz 72|90        refresh rate of the screen (restarts SteamVR)
 # q2picture sharpen 0..100  sharpen the picture (0 = off; takes effect within a few seconds)
 D=/var/lib/q2
 get() { local v; v=$(cat "$D/$1" 2>/dev/null); echo "${v:-$2}"; }
 [ "$(id -u)" = 0 ] || [ $# = 0 ] || exec sudo "$0" "$@"
 case "${1:-}" in
   "") echo "refresh rate: $(get vrhz 72) Hz"; echo "sharpening: $(get sharpen 0) of 100" ;;
-  hz) case "${2:-}" in 72|90|120) ;; *) echo "choose 72, 90 or 120"; exit 2 ;; esac
+  hz) case "${2:-}" in 72|90) ;; 120) echo "choose 72 or 90: at 120 Hz the screen stays black"; exit 2 ;; *) echo "choose 72 or 90"; exit 2 ;; esac
       echo "$2" > $D/vrhz; echo "refresh rate: $2 Hz"
       [ "$(q2vr status)" = running ] || exit 0
       echo "restarting SteamVR, this takes about a minute"

@@ -1,0 +1,52 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index 8db0a4ee0..b9e5f9ef9 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -420,6 +420,38 @@ static void _dpu_plane_set_qos_remap(struct drm_plane *plane,
+ 					       false, &forced_on);
+ }
+ 
++/*
++ * The scaler's detail enhancer (sharpening) for planes that are scaled. Values as in struct dpu_hw_scaler3_de_cfg:
++ * enable, sharpen_level1, sharpen_level2, clip, limit, thr_quiet, thr_dieout, thr_low, thr_high, prec_shift, adjust_a[3], adjust_b[3], adjust_c[3]
++ */
++static int dpu_sharpen[19];
++module_param_array(dpu_sharpen, int, NULL, 0644);
++MODULE_PARM_DESC(dpu_sharpen, "detail enhancer settings for scaled planes (first value 0 = off)");
++
++static void _dpu_plane_setup_sharpen(struct dpu_hw_scaler3_de_cfg *de)
++{
++	const int *v = dpu_sharpen;
++	int i;
++
++	de->enable = READ_ONCE(v[0]) == 1;
++	if (!de->enable)
++		return;
++	de->sharpen_level1 = v[1];
++	de->sharpen_level2 = v[2];
++	de->clip = v[3];
++	de->limit = v[4];
++	de->thr_quiet = v[5];
++	de->thr_dieout = v[6];
++	de->thr_low = v[7];
++	de->thr_high = v[8];
++	de->prec_shift = v[9];
++	for (i = 0; i < DPU_MAX_DE_CURVES; i++) {
++		de->adjust_a[i] = v[10 + i];
++		de->adjust_b[i] = v[13 + i];
++		de->adjust_c[i] = v[16 + i];
++	}
++}
++
+ static void _dpu_plane_setup_scaler3(struct dpu_hw_sspp *pipe_hw,
+ 		uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h,
+ 		struct dpu_hw_scaler3_cfg *scale_cfg,
+@@ -487,6 +519,8 @@ static void _dpu_plane_setup_scaler3(struct dpu_hw_sspp *pipe_hw,
+ 	scale_cfg->lut_flag = 0;
+ 	scale_cfg->blend_cfg = 1;
+ 	scale_cfg->enable = 1;
++	if (!MSM_FORMAT_IS_YUV(fmt))
++		_dpu_plane_setup_sharpen(&scale_cfg->de);
+ }
+ 
+ static void _dpu_plane_setup_pixel_ext(struct dpu_hw_scaler3_cfg *scale_cfg,

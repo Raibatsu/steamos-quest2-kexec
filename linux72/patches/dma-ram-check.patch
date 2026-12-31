@@ -1,0 +1,28 @@
+diff --git a/kernel/dma/direct.c b/kernel/dma/direct.c
+index 4391b797d..9c6ec7405 100644
+--- a/kernel/dma/direct.c
++++ b/kernel/dma/direct.c
+@@ -616,8 +616,22 @@ static int check_ram_in_range_map(unsigned long start_pfn,
+ 
+ bool dma_direct_all_ram_mapped(struct device *dev)
+ {
+-	if (!dev->dma_range_map)
++	const struct bus_dma_region *m = dev->dma_range_map;
++
++	if (!m)
+ 		return true;
++
++	/*
++	 * Usually one range covers all of the RAM. Checking that first avoids
++	 * the walk below, whose cost grows with the square of the number of
++	 * RAM pieces (thousands of them after a kexec into scattered memory),
++	 * and which runs for every GPU buffer allocation.
++	 */
++	for (; m->size; m++)
++		if (m->cpu_start <= memblock_start_of_DRAM() &&
++		    m->size >= PFN_PHYS(max_pfn) - m->cpu_start)
++			return true;
++
+ 	return !walk_system_ram_range(0, PFN_DOWN(ULONG_MAX) + 1, dev,
+ 				      check_ram_in_range_map);
+ }

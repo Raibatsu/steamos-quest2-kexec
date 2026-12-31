@@ -52,8 +52,8 @@ If the headset has less space free, the file gets smaller by itself. `Q2_DISK_GB
 | `./quest2.sh grow` | Make an existing SteamOS file on the headset 64 GB (or `Q2_DISK_GB`) large; everything in it stays |
 | `./quest2.sh pc` | Start the copy on the PC, even after `install` |
 | `./quest2.sh vr` | Start SteamVR again |
-| `./quest2.sh hz 72` | Refresh rate of the screen: 72 (the default), 90 or 120. Restarts SteamVR |
-| `./quest2.sh sharpen 50` | Sharpen the picture, from 0 (off, the default) to 100. Takes effect within seconds; costs about 10 frames/s in Steam's menu |
+| `./quest2.sh hz 72` | Refresh rate of the screen: 72 (the default) or 90. Restarts SteamVR |
+| `./quest2.sh sharpen 50` | Sharpen the picture, from 0 (off) to 100; new installations start at 40. Takes effect within seconds |
 | `./quest2.sh shell` | Open a root shell on the headset |
 | `./quest2.sh stop` | Shut down cleanly. Use this rather than pulling the cable |
 
@@ -67,9 +67,9 @@ Status: 2026-12-31, tested on one headset. Steam's menu works in VR and the firs
 | :--- | :--- |
 | Boot from Quest OS into SteamOS | ✅ From the PC, or from the app on the headset. A start sometimes fails and the headset goes back to Quest OS; try again |
 | SteamOS on the headset's storage, without a PC | ✅ |
-| SteamVR and Steam's menu | ✅ A steady 72 frames/s in Steam's menu |
+| SteamVR and Steam's menu | 🔄 Usable at 72 Hz, but it still stutters, mostly when memory runs short. The picture is drawn at 75% size and enlarged by the screen hardware |
 | Games | 🔄 Celeste runs. Others are untested. SteamVR crashed once shortly after a game start; cause unknown |
-| Refresh rate | ✅ 72 and 90 Hz. 🔄 120 Hz is built with Quest OS' own screen settings, but not tried yet |
+| Refresh rate | ✅ 72 and 90 Hz. ❌ 120 Hz: the screen stays black, so it is switched off for now |
 | GPU, all 8 CPU cores, fan | ✅ The GPU can run at 670 MHz instead of Quest OS' limit of 587: `q2gpu mhz 670` in `./quest2.sh shell` (`q2gpu` shows all choices) |
 | Head and controller tracking | ✅ Position and rotation, by Meta's own tracker, which runs from the headset's own system partitions |
 | Lens distance | ✅ The eye distance follows the lenses (58, 63 or 68 mm). Teach it once: put the lenses at position 1 and run `q2lens set 1` in `./quest2.sh shell`, then the same for 2 and 3. The lens correction for a new position starts with the next SteamVR start |
@@ -80,7 +80,7 @@ Status: 2026-12-31, tested on one headset. Steam's menu works in VR and the firs
 | Charging and battery level | ✅ Charging works; the battery percentage is inaccurate |
 | Memory | 4.3 GB of the headset's 6 GB, plus a swap file |
 | Sleep | ❌ |
-| Microphone | ❌ |
+| Microphone | ✅ Working, without echo cancelling |
 
 ## How it works
 
@@ -181,7 +181,7 @@ The kernel source is in `src/linux` and its build folder is `build/linux`. The s
 | [`BOOT_NEXT_TIME.md`](BOOT_NEXT_TIME.md) | Booting by hand, step by step |
 | [`DEVLOG.md`](DEVLOG.md) | The full history, including what failed |
 
-**Good places to help:** testing games, performance, sleep, and the microphone.
+**Good places to help:** testing games, performance and sleep.
 
 <details>
 <summary><b>Technical background: why kexec was hard on this headset</b></summary>
