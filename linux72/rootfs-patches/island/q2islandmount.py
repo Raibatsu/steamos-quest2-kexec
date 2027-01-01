@@ -4,7 +4,7 @@
 #               mount ro,noload); the loop/dm devices are listed in /run/q2island.loops
 #   down      : detaches the devices listed there (the mounts themselves live in the test's private mount namespace)
 # Nothing is ever written to a stock partition.
-import os, struct, subprocess, sys, tarfile, time
+import os, struct, subprocess, sys
 
 
 log_lines = []

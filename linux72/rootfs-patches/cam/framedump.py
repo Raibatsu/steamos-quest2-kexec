@@ -1,4 +1,4 @@
-import mmap, struct, sys, os
+import mmap, struct, os
 f = open('/dev/shm/q2cam', 'rb'); m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
 magic, ver, ncam, W, H, NS, HS, ST = struct.unpack_from('<8I', m, 0)
 os.makedirs('/run/fd', exist_ok=True)
