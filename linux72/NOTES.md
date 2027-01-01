@@ -563,6 +563,8 @@ Measured step by step on the headset (MemTotal). Horizon itself has 5832 MB; the
   That was not what broke the tab: "Cannot read properties of undefined (reading 'toString')" came from the refresh rate slider, whose list (`Prop_DisplayAvailableFrameRates_Float_Array`) was empty. `q2hmd/lens-centres.patch` makes the headset driver fill it.
   Patched in the binary because the port's driver source is newer than its binary (different head prediction). Checked by opening the tab through Steam's debug port (`.cef-enable-remote-debugging`, removed again).
 - **Wrong battery values.** UPower listed two batteries: the gauge (`bq27z561-0`) and our charger driver `quest2-charger` with 0 %. The port hid the charger from UPower under its 4.19 name; now under the new one (`upower.service.d/q2-onebattery.conf`).
+- **Sound but no picture in ordinary games (Owlboy):** gamescope had crashed twice while Steam started, and q2steam then runs Steam in `--backend headless` until the next boot (`/tmp/q2gsheadless`): Steam's menu still works, game windows are shown nowhere.
+  The crash is a bug in gamescope 3.16.29: `MouseCursor::getTexture` reads the pointer's picture with `row * height` instead of `row * width`, far past the end for a 9x16 pointer. `patch_gamescope.py` corrects it, and `q2picture restart` removes the marker.
 
 ## Streaming from a PC: the chip's video decoder (2027-01-01)
 - SteamVR's streaming program (`tools/vrlink/bin/linuxarm64/vrlink`) decodes HEVC only through V4L2 and quits after about 15 s without a decoder. It needs the `venus` driver: only that one has the DISPLAY_DELAY controls, `iris` does not.

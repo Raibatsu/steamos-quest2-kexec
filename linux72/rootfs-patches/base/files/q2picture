@@ -20,6 +20,7 @@ case "${1:-}" in
       q2steam stop; q2vr stop
       # until its service says "stopped" too: while it still cleans up, it throws away a request to start
       for i in $(seq 40); do pgrep -x 'vrcompositor|vrserver|steam' >/dev/null || [ "$(q2vr status)" != stopped ] || break; sleep 1; done
+      rm -f /tmp/q2gsheadless    # set after two crashes of gamescope: no picture for ordinary games. A restart tries the normal way again
       rm -f /tmp/q2vr/stop; systemctl restart --no-block q2-autovr ;;
   sharpen) case "${2:-}" in ''|*[!0-9]*) echo "choose 0 to 100"; exit 2 ;; esac
       [ "$2" -le 100 ] || { echo "choose 0 to 100"; exit 2; }

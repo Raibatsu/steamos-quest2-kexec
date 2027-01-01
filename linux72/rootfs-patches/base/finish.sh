@@ -96,6 +96,7 @@ python3 "$P/base/patch_vrbuffer.py" "$R/opt/steamvr/bin/linuxarm64/vrcompositor"
 # one battery in Steam: the charger driver looks like a second one with 0 %, so UPower must not see it (charging is not affected)
 mkdir -p "$R/etc/systemd/system/upower.service.d"
 printf '[Service]\nInaccessiblePaths=-%s\n' "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-02/c440000.spmi:pmic@2:charger@1000/power_supply/quest2-charger" > "$R/etc/systemd/system/upower.service.d/q2-onebattery.conf"
+python3 "$P/base/patch_gamescope.py" "$R/usr/bin/gamescope" || echo "note: Steam can crash at the start; games then have no picture until SteamVR restarts"
 # starting Steam ends leftover gamescope screens: only its own, not the menu's
 sed -i 's|pgrep -u "$U" -x gamescope-wl|pgrep -u "$U" -f "^/tmp/q2gamescope-vr "|' "$R/usr/bin/q2steam"
 for l in bin lib sbin; do [ -L "$R/$l" ] || { echo "/$l is no longer a link to /usr: this disk would not start"; exit 1; }; done
