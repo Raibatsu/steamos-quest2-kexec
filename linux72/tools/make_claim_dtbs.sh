@@ -11,6 +11,7 @@ RDOFF=$(python3 -I -c "
 import struct,sys
 b=open('$IMG','rb').read(64); off,size=struct.unpack_from('<QQ',b,8); print((off+size+4095)&~4095)")
 cells=$(python3 -I -c 'print(" ".join(["51a0c0de","c0de0000","0","0"]*8192))')
+late=$(python3 -I -c 'print(" ".join(["51a0c0de","c0de1a7e","0","0"]*16384))')
 mkdir -p "$OUT"
 for b in ${BASES:-100 130 140 160 180}; do   # BASES="110 120 ..." overrides the candidate payload bases (units of 0x1000000, i.e. 130 = 0x130000000)
   f="$OUT/boot-$b-$SUF.dtb"; cp "$DTB" "$f"
@@ -18,6 +19,8 @@ for b in ${BASES:-100 130 140 160 180}; do   # BASES="110 120 ..." overrides the
   fdtput -t u "$f" /chosen linux,initrd-start $((s>>32)) $((s&0xffffffff))
   fdtput -t u "$f" /chosen linux,initrd-end $((e>>32)) $((e&0xffffffff))
   fdtput -t x "$f" /memory@80000000 reg $cells
+  # memory that Linux reserves at first and takes over later in steps (drivers/misc/q2ram.c)
+  fdtput -c "$f" /q2-late-ram; fdtput -t x "$f" /q2-late-ram regions $late
   if [ -n "$EXTRA" ]; then cur=$(fdtget "$f" /chosen bootargs); fdtput -ts "$f" /chosen bootargs "$cur $EXTRA"; fi
 done
 echo "rd offset $(printf '%#x' $RDOFF), initramfs $RS bytes"

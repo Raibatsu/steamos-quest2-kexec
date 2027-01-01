@@ -1,0 +1,99 @@
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -243,10 +243,15 @@
+ 	}
+ }
+ 
++extern bool q2ram_present;	/* drivers/misc/q2ram.c */
++
+ static int __init reserve_memblock_reserved_regions(void)
+ {
+ 	u64 i, j;
+ 
++	if (q2ram_present)	/* thousands of pieces, released later: of no use in /proc/iomem, and the walk is quadratic */
++		return 0;
++
+ 	for (i = 0; i < num_standard_resources; ++i) {
+ 		struct resource *mem = &standard_resources[i];
+ 		phys_addr_t r_start, r_end, mem_size = resource_size(mem);
+--- a/mm/mm_init.c
++++ b/mm/mm_init.c
+@@ -858,7 +858,7 @@
+ 	}
+ 
+ 	if (pgcnt)
+-		pr_info("On node %d, zone %s: %lld pages in unavailable ranges\n",
++		pr_debug("On node %d, zone %s: %lld pages in unavailable ranges\n",
+ 			node, zone_names[zone], pgcnt);
+ }
+ 
+@@ -1878,7 +1878,7 @@
+ 	 */
+ 	pr_info("Early memory node ranges\n");
+ 	for_each_mem_pfn_range(i, MAX_NUMNODES, &start_pfn, &end_pfn, &nid) {
+-		pr_info("  node %3d: [mem %#018Lx-%#018Lx]\n", nid,
++		pr_debug("  node %3d: [mem %#018Lx-%#018Lx]\n", nid,
+ 			(u64)start_pfn << PAGE_SHIFT,
+ 			((u64)end_pfn << PAGE_SHIFT) - 1);
+ 		sparse_init_subsection_map(start_pfn, end_pfn - start_pfn);
+--- a/arch/arm64/mm/init.c
++++ b/arch/arm64/mm/init.c
+@@ -190,10 +190,14 @@
+ }
+ early_param("mem", early_mem);
+ 
++void __init q2ram_reserve(void);	/* drivers/misc/q2ram.c */
++
+ void __init arm64_memblock_init(void)
+ {
+ 	s64 linear_region_size = PAGE_END - _PAGE_OFFSET(vabits_actual);
+ 
++	q2ram_reserve();
++
+ 	/*
+ 	 * Corner case: 52-bit VA capable systems running KVM in nVHE mode may
+ 	 * be limited in their ability to support a linear map that exceeds 51
+--- a/arch/arm64/mm/fault.c
++++ b/arch/arm64/mm/fault.c
+@@ -872,6 +872,8 @@
+ 	return 1; /* "fault" */
+ }
+ 
++extern struct task_struct *q2ram_reader;
++
+ static int do_sea(unsigned long far, unsigned long esr, struct pt_regs *regs)
+ {
+ 	const struct fault_info *inf;
+@@ -879,6 +881,10 @@
+ 
+ 	inf = esr_to_fault_info(esr);
+ 
++	/* drivers/misc/q2ram.c probes memory that the hypervisor may have locked */
++	if (!user_mode(regs) && q2ram_reader == current && fixup_exception(regs, esr))
++		return 0;
++
+ 	if (user_mode(regs) && apei_claim_sea(regs) == 0) {
+ 		/*
+ 		 * APEI claimed this as a firmware-first notification.
+--- a/mm/memblock.c
++++ b/mm/memblock.c
+@@ -30,7 +30,7 @@
+ 
+ #include "internal.h"
+ 
+-#define INIT_MEMBLOCK_REGIONS			9216
++#define INIT_MEMBLOCK_REGIONS			28672	/* RAM pieces plus late RAM, see drivers/misc/q2ram.c */
+ #define INIT_PHYSMEM_REGIONS			4
+ 
+ #ifndef INIT_MEMBLOCK_RESERVED_REGIONS
+--- a/arch/arm64/include/asm/memory.h
++++ b/arch/arm64/include/asm/memory.h
+@@ -445,7 +445,7 @@
+  * multiple parts. As a result, the number of memory regions is large.
+  */
+ #ifdef CONFIG_EFI
+-#define INIT_MEMBLOCK_MEMORY_REGIONS	(INIT_MEMBLOCK_REGIONS * 8)
++#define INIT_MEMBLOCK_MEMORY_REGIONS	(INIT_MEMBLOCK_REGIONS)
+ #endif
+ 
+ 

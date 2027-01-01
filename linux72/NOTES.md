@@ -506,3 +506,18 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
 - **Proximity sensor:** silent until the driver got its calibration (`PROX_PS_*` in Meta's persist partition, asked for as firmware files). `q2island-inner` copies them before the sensors service starts.
   `/dev/syncboss_powerstate0`, 11 bytes per message, byte 7: 2 = on the head, 3 = off.
 - **`-16` at the start is not always memory:** `freeze_processes` returns -EBUSY within 1-3 ms when a wakeup event arrived ("Freezing of tasks aborted"). The loader now tries up to 10 times.
+
+## Nearly all RAM: 4375 MB -> 5458 MB (2027-01-01)
+Measured step by step on the headset (MemTotal). Horizon itself has 5832 MB; the other ~310 MB belong to firmware.
+- **4409:** `swiotlb=2048`. The 64 MiB bounce buffer was never used beyond 4 slots.
+- **4726:** `inherit_more=3`: CMA areas in which no driver has allocated anything (secure_display, user_contig, sdsp, qseecom_ta: ~200 MiB), and Horizon's `struct page` array (~90 MiB). Pieces from 16 KiB.
+- **4855:** three no-map nodes deleted in the DTS. Upstream's `cdsp_secure_heap` (70 MiB at 8bf00000) does not exist in Horizon, where it is ordinary RAM; the splash and dfps areas (36 MiB) are only used by the bootloader.
+- **5458:** late RAM (`/q2-late-ram`, `drivers/q2ram.c`, `patches/late-ram.patch`, service `q2-ram`): pages of Horizon's kernel and drivers stay reserved, get a checksum early in the boot, and are released
+  once SteamVR runs if they have not changed. In the first run none of ~156000 pages changed (SteamVR, Wi-Fi, storage, sound, sleep). 1300 MiB of patterns held for 50 s with disk load and a sleep cycle: no error.
+- **Owners** (`loader/owners.c`): protected pages look like any other raw allocation. Horizon's KGSL and ION lists say which buffers are ordinary (217 MiB) and which are protected (37 MiB, never listed).
+  What nobody lists (161 MiB, mostly 2 MiB blocks) is step 8: reported, never touched.
+- **What crashed:** reading all raw pages without knowing the owner (CPU hangs, watchdog restart). Asking the hypervisor does not work either: `qcom_scm_assign_mem` HLOS->HLOS is always refused (-22), and sharing
+  a page with the CDSP and taking it back works for single pages but hung when done on many.
+- ramoops lies in a region that Horizon reserves without no-map, so it showed up as "reserved" RAM: `q2ram_reserve()` skips everything in `/reserved-memory`.
+- Thousands of reserved pieces make `reserve_memblock_reserved_regions()` quadratic (13 s in QEMU): skipped. `INIT_MEMBLOCK_REGIONS` is 28672 now.
+- The claim of the payload window is retried for 5 s: one busy page used to refuse the whole start with -16.

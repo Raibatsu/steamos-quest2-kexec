@@ -107,12 +107,14 @@ step_kernel() {
   quiet kernel git apply "$L72/patches/gpu-undervolt.patch"
   quiet kernel git apply "$L72/patches/dpu-sharpen.patch"
   quiet kernel git apply "$L72/patches/dma-ram-check.patch"
+  quiet kernel git apply "$L72/patches/late-ram.patch"
   cp "$L72"/dts/* $Q/
   cp "$L72/hollywood-kexec.config" arch/arm64/configs/
   cp "$L72/drivers/panel-oculus-hollywood-jdi.c" drivers/gpu/drm/panel/
   cp "$L72/drivers/qcom-pm8150l-lcdb.c" drivers/regulator/
   cp "$L72/drivers/quest2_charger.c" drivers/power/supply/
   cp "$L72/drivers/q2late.c" drivers/misc/; grep -q q2late drivers/misc/Makefile || echo 'obj-y += q2late.o' >> drivers/misc/Makefile
+  cp "$L72/drivers/q2ram.c" drivers/misc/; grep -q q2ram drivers/misc/Makefile || echo 'obj-y += q2ram.o' >> drivers/misc/Makefile
   cp "$L72"/drivers/audio/{ak4331,cm710x}* sound/soc/codecs/
   cp "$L72/drivers/audio/q6afe.c" sound/soc/qcom/qdsp6/
   cp "$L72/drivers/audio/sm8250.c" sound/soc/qcom/

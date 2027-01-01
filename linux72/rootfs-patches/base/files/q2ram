@@ -1,0 +1,23 @@
+#!/bin/bash
+# Gives SteamOS the memory that Quest OS's kernel and drivers still held at the jump (see linux72/drivers/q2ram.c). A device could still be writing there,
+# so: remember a checksum of every page early in the boot, let the devices start and work, and release only the pages that have not changed.
+# "q2ram" shows the state. To switch it off: touch /var/lib/q2/noq2ram
+F=/sys/kernel/q2ram; M=/var/lib/q2/q2ram.running; STEPS="1 6 2 3 4 7 5"    # from safe to less certain; 8 = owner unknown, never touched
+total() { awk '/MemTotal/{print int($2/1024)}' /proc/meminfo; }
+say() { echo "$*"; echo "q2ram: $*" > /dev/kmsg; }
+[ "$1" = run ] || { cat $F 2>/dev/null; echo "total $(total) MB"; exit 0; }
+[ -e $F ] && [ ! -e /var/lib/q2/noq2ram ] || exit 0
+if [ -e $M ]; then    # the last start ended while this was running: leave it out once
+  rm -f $M; sync; say "left out, because the last start ended during the release"; exit 0
+fi
+touch $M; sync -f $M
+for s in $STEPS; do echo "sum $s" > $F; done
+# SteamVR uses the cameras, DSPs, graphics, screen and Wi-Fi; without it, wait the same time anyway
+for i in $(seq 75); do [ "$(cat /tmp/q2vr/state 2>/dev/null)" = running ] && break; sleep 2; done
+sleep 15
+# a sleeping headset has its helpers frozen and the fan off: wait for it to wake up
+while [ -e /run/q2sleep.asleep ]; do sleep 5; done
+before=$(total)
+for s in $STEPS; do echo "free $s" > $F; sleep 1; done
+say "$before MB -> $(total) MB"
+sleep 20; rm -f $M; sync

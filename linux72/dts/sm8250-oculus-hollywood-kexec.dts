@@ -14,6 +14,19 @@
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include "sm8250-oculus-hollywood.dts"
 
+/*
+ * Horizon uses these as ordinary memory: it has no secure heap for the compute DSP, and the splash (with the data behind it) is not shown
+ * any more. Without this, Linux would throw away 106 MB. The splash framebuffer must go as well, or something could draw into that memory.
+ */
+/delete-node/ &cdsp_secure_heap;
+/delete-node/ &cont_splash_region;
+/delete-node/ &dfps_data_region;
+/ {
+	chosen {
+		/delete-node/ framebuffer@9c000000;
+	};
+};
+
 / {
 	memory@80000000 {
 		device_type = "memory";
@@ -22,7 +35,7 @@
 	};
 
 	chosen {
-		bootargs = "rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 reboot=w irqchip.gicv3_pseudo_nmi=1 nmi_watchdog=panic loglevel=7 printk.devkmsg=on console=tty0 fbcon=font:TER16x32 fbcon=rotate:3 drm_client_lib.active=fbdev fw_devlink.sync_state=strict msm.dpu_use_planar_cac=0";
+		bootargs = "rdinit=/init clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5 reboot=w irqchip.gicv3_pseudo_nmi=1 nmi_watchdog=panic loglevel=7 printk.devkmsg=on console=tty0 fbcon=font:TER16x32 fbcon=rotate:3 drm_client_lib.active=fbdev fw_devlink.sync_state=strict msm.dpu_use_planar_cac=0 swiotlb=2048";
 	};
 
 	reserved-memory {
@@ -36,15 +49,12 @@
 		};
 
 		/*
-		 * Horizon OS reserves 0xec800000..0xffc1ffff contiguously for
-		 * secure_display, user_contig, sdsp, qseecom_ta, cnss_wlan
-		 * (XPU-locked to VMID_WLAN), sp, cdsp, adsp, qseecom, cma,
-		 * and mailbox. Mark the entire range no-map so Linux 7.2
-		 * (including SWIOTLB and buddy pages) never touches an
-		 * XPU/MSA-protected physical address across kexec.
+		 * Horizon OS lends 0xec800000..0xffc1ffff to drivers. The lower part (secure_display, user_contig, sdsp, qseecom_ta) is ordinary
+		 * memory unless a driver has allocated it; the loader checks that and only hands over pages it knows. The upper part stays out
+		 * of reach completely: cnss_wlan is XPU-locked to VMID_WLAN; free pages of the areas above it only come in through /q2-late-ram.
 		 */
-		horizon_tz_cma_region@ec800000 {
-			reg = <0x0 0xec800000 0x0 0x13420000>;
+		horizon_tz_cma_region@f9400000 {
+			reg = <0x0 0xf9400000 0x0 0x1400000>;
 			no-map;
 		};
 	};
