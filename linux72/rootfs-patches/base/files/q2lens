@@ -5,10 +5,11 @@ q2lens            show the sensor and the current position
 q2lens set 1|2|3  teach it: "the lenses are at this position now" (once for each position)
 q2lens run        the service: keeps the distance between the two eye pictures the same as the lenses
 
-A new position moves the pictures at once; the lens correction for it follows at the next SteamVR start.
-Until all three positions are taught, the service changes nothing."""
+With this headset's factory data (q2island copies it to /var/lib/q2/factory) nothing has to be taught: the exact lens centres go to
+/var/lib/q2/lensgeo, which the SteamVR driver follows at once.  Only the field of view for a new position waits for the next SteamVR start.
+Without the factory data: until all three positions are taught, the service changes nothing."""
 import ctypes, fcntl, glob, json, os, struct, sys, time
-D = '/var/lib/q2/'; CAL = D + 'lenscal'; MM = {1: 58, 2: 63, 3: 68}
+D = '/var/lib/q2/'; FACT = D + 'factory/'; CAL = D + 'lenscal'; MM = {1: 58, 2: 63, 3: 68}
 
 class Hall:
     """AS5510 magnetic sensor: I2C address 0x56 on the bus at a94000"""
@@ -56,6 +57,29 @@ def position(v, c):
     p = min(c, key=lambda k: abs(c[k] - v))
     return p if abs(c[p] - v) < gap * 0.35 else None
 
+def factory():
+    """[(sensor value, lens distance in mm, left decentre (x, y) in pixels, right decentre)] for positions 1, 2, 3, or None"""
+    try:
+        o = json.load(open(FACT + 'screen_offset.json')); f = []
+        for k in ('min', 'mid', 'max'):
+            e = o['ipd_' + k]; f.append((float(open(FACT + 'IPD_%s_ADC' % k.upper()).read()), float(open(FACT + 'IPD_' + k.upper()).read()),
+                                         [float(x) for x in e['left_decenter']], [float(x) for x in e['right_decenter']]))
+    except (OSError, ValueError, KeyError, TypeError): return None
+    ok = f[0][0] + 50 < f[1][0] < f[2][0] - 50 and 50 < f[0][1] < f[1][1] < f[2][1] < 80 and all(len(d) == 2 and abs(x) < 60 for e in f for d in e[2:] for x in d)
+    return f if ok else None
+
+def usable(s, f, v):
+    """the factory data is for the magnetic sensor, which is only there a minute after boot; another input must not be used with it"""
+    return f and isinstance(s, Hall) and f[0][0] - 60 < v < f[2][0] + 60
+
+def geometry(f, v=None, mm=None):
+    """position, and the lens centres as Quest OS works them out: distance; left: toward the nose, up; right: toward the nose, up (mm)"""
+    if mm is None:
+        a, b = (f[0], f[1]) if v < f[1][0] else (f[1], f[2]); mm = a[1] + (b[1] - a[1]) * (v - a[0]) / (b[0] - a[0])
+    p = min((0, 1, 2), key=lambda i: abs(f[i][1] - mm)); PX = 60.18085 / 1832; l, r = f[p][2], f[p][3]
+    n = (31.73161, 31.79386, 31.73336)[p] - mm / 2    # the middle of an eye's half of the panel, and the designed lens height 1.2483 mm above it
+    return p + 1, (mm, n + l[0] * PX, 1.2483 + l[1] * PX, n - r[0] * PX, 1.2483 + r[1] * PX)
+
 def write(name, text):
     with open(D + name + '.new', 'w') as f: f.write(text + '\n')
     os.replace(D + name + '.new', D + name)
@@ -64,18 +88,28 @@ def main():
     a = sys.argv[1:]; f = sensor()
     if not f and a != ['run']: print('no lens sensor'); return 1
     if not a:
-        v = read(f); c = cal(); print('sensor %g, position %s, taught %s' % (v, position(v, c) or 'unknown', c or 'nothing yet'))
+        v = read(f); c = cal(); fa = factory()
+        if usable(f, fa, v): print('factory data: position %d, lens distance %.2f mm, left %+.2f toward the nose %.2f up, right %+.2f %.2f up' % ((lambda g: (g[0],) + g[1])(geometry(fa, v))))
+        print('sensor %g, position %s, taught %s' % (v, position(v, c) or 'unknown', c or 'nothing yet'))
     elif len(a) == 2 and a[0] == 'set' and a[1] in ('1', '2', '3'):
         c = cal(); c[int(a[1])] = read(f); write('lenscal', json.dumps(c)); print('taught:', c)
     elif a == ['run']:
-        last = seen = None
+        last = seen = None; used = None
         while True:
             while not isinstance(f, Hall) and time.clock_gettime(time.CLOCK_BOOTTIME) < 240:    # its bus starts together with the sound, a minute or more after boot
                 time.sleep(3); f = sensor()
             if not f: print('no lens sensor'); return 0
             time.sleep(0.5)
-            try: p = position(read(f), cal())
+            try: v = read(f)
             except (OSError, ValueError): continue
+            fa = factory()
+            if fa and isinstance(f, Hall):
+                if not usable(f, fa, v): seen = None; continue
+                if (used is None or abs(v - used) > 6) and seen is not None and abs(v - seen) <= 2:    # moved, and standing still again
+                    p, g = geometry(fa, v); write('lensgeo', '%.3f %.3f %.3f %.3f %.3f' % g); write('ipdpos', str(p)); write('ipdmm', str(round(g[0])))
+                    print('lens position %d: %.2f mm, left %+.2f %.2f, right %+.2f %.2f' % ((p,) + g), flush=True); used = v
+                seen = v; continue
+            p = position(v, cal())
             if p and p == seen and p != last:    # the same twice in a row: the lenses have stopped moving
                 write('ipdpos', str(p)); write('ipdmm', str(MM[p])); print('lens position %d: %d mm' % (p, MM[p]), flush=True); last = p
             seen = p

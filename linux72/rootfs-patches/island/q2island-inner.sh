@@ -43,6 +43,9 @@ mount --bind $P/system_ext $R/system_ext; mount --bind $P/vendor $R/vendor || ab
 if [ -d $P/odm/bin ]; then mount --bind $P/odm $R/odm; else mount --bind $P/vendor/odm $R/odm; fi    # its own partition in this Quest OS version
  [ -d $P/product ] && mount --bind $P/product $R/product
 [ -d $P/persist ] && { mount --bind $P/persist $R/persist; mount --bind $P/persist $R/mnt/vendor/persist; }
+# where the lenses of this headset really are, measured in the factory (for q2lens)
+mkdir -p /var/lib/q2/factory; for f in IPD_MIN IPD_MID IPD_MAX IPD_MIN_ADC IPD_MID_ADC IPD_MAX_ADC calibration/display/screen_offset.json; do
+  [ -s $P/persist/$f ] && ! cmp -s $P/persist/$f /var/lib/q2/factory/${f##*/} && cp $P/persist/$f /var/lib/q2/factory/; done
 for d in $R/system/apex/* $R/vendor/apex/*; do
   n=$(basename "$d"); if [ -d "$d" ]; then mkdir -p $R/apex/$n && mount --bind "$d" $R/apex/$n; fi
 done

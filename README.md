@@ -73,7 +73,7 @@ Status: 2027-01-01, tested on one headset. Steam's menu works in VR and the firs
 | Brightness | ✅ With the slider in Steam's menu |
 | GPU, all 8 CPU cores, fan | ✅ The GPU can run at 670 MHz instead of Quest OS' limit of 587: `q2gpu mhz 670` in `./quest2.sh shell` (`q2gpu` shows all choices) |
 | Head and controller tracking | ✅ Position and rotation, by Meta's own tracker, which runs from the headset's own system partitions |
-| Lens distance | ✅ The eye distance follows the lenses (58, 63 or 68 mm). Teach it once: put the lenses at position 1 and run `q2lens set 1` in `./quest2.sh shell`, then the same for 2 and 3. The lens correction for a new position starts with the next SteamVR start |
+| Lens distance | ✅ The picture follows the lenses, with the lens centres measured for your headset in the factory, as in Quest OS. Nothing to set up. After moving the lenses, the edges of the picture are only exact from the next SteamVR start |
 | Speakers | ✅ Working |
 | Volume and power buttons | ✅ The volume buttons change the volume. Power: a short press is sleep or wake up, holding it for 3 seconds shuts down |
 | Wi-Fi | ✅ Reconnects by itself after a restart |

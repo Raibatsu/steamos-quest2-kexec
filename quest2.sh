@@ -31,6 +31,7 @@ export GIT_TERMINAL_PROMPT=0
 LINUX_URL=https://github.com/overpressure/linux;                     LINUX_REV=a47ef53148a9bcf3e46156bfd15cfaad4b5058cd
 PORT_URL=https://github.com/URFAVF3MBOY/quest2-steamos
 PORT_KERNEL_REV=cdda29c                  # kernel layer and camera tools
+PORT_HMD_REV=6cf7831                     # SteamVR headset driver: the version whose binary the image has
 PORT_INIT_REV=6af9f8f                    # boot script the disk preparation is generated from
 HORIZON_URL=https://github.com/facebookincubator/oculus-linux-kernel;     HORIZON_REV=6bde5fc06b252c97761bc0963dd13c1abcf377ab
 VULKAN_URL=https://github.com/KhronosGroup/Vulkan-Headers;                VULKAN_REV=b379292b2ab6df5771ba9870d53cf8b2c9295daf
@@ -83,7 +84,7 @@ step_port() { # programs of the quest2-steamos project: its published boot image
   download "$PORT_IMG_URL" "$W/downloads/boot_steamos.img" "$PORT_IMG_SHA"
   local k; k=$(key linux72/host/unpack_ramdisk.py)
   fresh ramdisk "$k" || { rm -rf "$W/ramdisk"; quiet ramdisk python3 -I "$L72/host/unpack_ramdisk.py" "$W/downloads/boot_steamos.img" "$W/ramdisk"; finished ramdisk "$k"; }
-  local r; for r in "$PORT_KERNEL_REV" "$PORT_INIT_REV"; do
+  local r; for r in "$PORT_KERNEL_REV" "$PORT_INIT_REV" "$PORT_HMD_REV"; do
     [ -e "$W/src/port-$r/.complete" ] && continue
     note "downloading quest2-steamos ($r)"
     [ -d "$W/src/port.git" ] || git clone -q --bare --filter=blob:none "$PORT_URL" "$W/src/port.git" || die "could not download $PORT_URL"
@@ -156,7 +157,7 @@ step_module() {
 }
 
 step_stage1() { # busybox, the small ARM tools and the RAM disk
-  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c linux72/rootfs-patches/q2bright/driver_q2bright.cpp linux72/rootfs-patches/island/metapose-eyes.patch linux72/patches/steamvr-layer-sharpen.patch)$BUSYBOX_SHA$(headset_files)
+  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c linux72/rootfs-patches/q2bright/driver_q2bright.cpp linux72/rootfs-patches/q2hmd/lens-centres.patch linux72/rootfs-patches/island/metapose-eyes.patch linux72/patches/steamvr-layer-sharpen.patch)$PORT_HMD_REV$BUSYBOX_SHA$(headset_files)
   fresh stage1 "$k" && return 0
   say "Building the start-up RAM disk and tools"; rm -f "$W/logs/stage1.log"
   local BB=$W/build/busybox T=$W/tools S=$W/build/stage1 C=$W/build/q2cam p
@@ -182,6 +183,11 @@ step_stage1() { # busybox, the small ARM tools and the RAM disk
   quiet stage1 "${A[@]}" -fPIE -pie -Wl,-z,now -Wl,--dynamic-linker=/system/bin/linker64 -o "$T/q2islandhost" "$P/host.c" "$I/stub/libc.so" "$I/stub/libdl.so"
   rm -rf "$W/build/metapose"; mkdir -p "$W/build/metapose/src/island"; cp "$I/metapose.c" "$W/build/metapose/src/island/"; quiet stage1 patch -d "$W/build/metapose" -p1 -i "$P/metapose-eyes.patch"
   quiet stage1 clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-builtin -fno-math-errno -fno-stack-protector -fuse-ld=lld -Wl,-z,noexecstack -o "$T/q2metapose" "$W/build/metapose/src/island/metapose.c"
+  # the headset driver, with the lens centres from the headset's own factory data
+  local D=$W/build/hmd; rm -rf "$D"; mkdir -p "$D/src"; cp -r "$W/src/port-$PORT_HMD_REV/image/src/hmd" "$D/src/"; quiet stage1 patch -d "$D" -p1 -i "$L72/rootfs-patches/q2hmd/lens-centres.patch"
+  quiet stage1 clang --target=aarch64-linux-gnu -w -shared -nostdlib -fuse-ld=lld -Wl,-soname,libc.so.6 -o "$D/libc.so.6" "$D/src/hmd/libcstub.c"
+  quiet stage1 clang++ --target=aarch64-linux-gnu -O2 -fPIC -shared -nostdlib -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-math-errno -fno-stack-protector -fvisibility=hidden -std=c++17 \
+    -isystem "$D/src/hmd/stub" -I"$D/src/hmd" -fuse-ld=lld -Wl,--version-script="$D/src/hmd/exports.map" -Wl,--no-undefined -Wl,-soname,driver_q2hmd.so -o "$T/driver_q2hmd.so" "$D/src/hmd/driver_q2hmd.cpp" "$D/libc.so.6"
   # the display layer for SteamVR, with sharpening added
   local V=$W/build/layer; rm -rf "$V"; cp -r "$W/src/port-$PORT_KERNEL_REV/image/src/layer" "$V"; quiet stage1 patch -d "$V" -p1 -i "$L72/patches/steamvr-layer-sharpen.patch"
   source_tree "$W/src/vulkan-headers" "$VULKAN_URL" "$VULKAN_REV"

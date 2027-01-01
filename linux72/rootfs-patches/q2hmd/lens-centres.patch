@@ -1,0 +1,97 @@
+--- a/src/hmd/driver_q2hmd.cpp
++++ b/src/hmd/driver_q2hmd.cpp
+@@ -68,6 +68,30 @@
+ static int IPDPOS = 2;
+ static float T_IN = 1.0f, T_OUT = 1.1504f, T_UP = 1.1106f, T_DN = 1.1918f, LENS_IN = 0.0011f;
+ static const float LENS_UP = 0.00125f, PITCH = 0.06018085f / 1832.0f, MPT = 0.0389f;
++// The lens centres of this very headset, from its factory data (q2lens writes them to /var/lib/q2/lensgeo): distance between the
++// lenses, then for the left and the right lens: toward the nose, up from the middle of that eye's panel half.  All in mm.
++// The same numbers as Quest OS uses ("SetLensPositions"); without the file: the general model below, equal for both eyes.
++static float GEO[5]; static bool geo_ok;
++static bool read_geo()
++{
++	int fd = open("/var/lib/q2/lensgeo", 0); if (fd < 0) return false;
++	char b[96]; long n = read(fd, b, sizeof b - 1); close(fd); if (n <= 0) return false;
++	b[n] = 0; float v[5]; int k = 0;
++	for (const char *s = b; *s && k < 5; ) {
++		while (*s == ' ' || *s == '\n') s++;
++		if (!*s) break;
++		float sg = 1, x = 0, f = 0.1f; if (*s == '-') { sg = -1; s++; }
++		if (*s < '0' || *s > '9') return false;
++		while (*s >= '0' && *s <= '9') x = x * 10 + (float)(*s++ - '0');
++		if (*s == '.') { s++; while (*s >= '0' && *s <= '9') { x += f * (float)(*s++ - '0'); f *= 0.1f; } }
++		v[k++] = sg * x;
++	}
++	if (k != 5 || v[0] < 50 || v[0] > 80) return false;
++	for (int i = 1; i < 5; i++) if (v[i] < -8 || v[i] > 8) return false;
++	for (int i = 0; i < 5; i++) GEO[i] = v[i];
++	return true;
++}
++static float LENS_ADJ = 0;     // by hand (Q2VR_LENSADJ), on top
+ static void set_ipdpos(int p)
+ {
+ 	IPDPOS = p < 1 ? 1 : p > 3 ? 3 : p;
+@@ -90,8 +114,9 @@
+ static void meta_distort(int eye, float cx, float cy, float uv[3][2])
+ {
+ 	float px = (cx + 0.5f - (float)EW * 0.5f) * PITCH, py = ((float)EH * 0.5f - (cy + 0.5f)) * PITCH;   // metres, y up
+-	float lx = eye == 0 ? LENS_IN : -LENS_IN;                    // left eye: the nose is to the right (+x)
+-	float x = (px - lx) / MPT, y = (py - LENS_UP) / MPT, rsq = x * x + y * y, s = cr10(rsq);
++	float in = geo_ok ? GEO[eye == 0 ? 1 : 3] * 0.001f + LENS_ADJ : LENS_IN, up = geo_ok ? GEO[eye == 0 ? 2 : 4] * 0.001f : LENS_UP;
++	float lx = eye == 0 ? in : -in;                              // left eye: the nose is to the right (+x)
++	float x = (px - lx) / MPT, y = (py - up) / MPT, rsq = x * x + y * y, s = cr10(rsq);
+ 	float cs[3] = { 0.996f - 0.007f * rsq, 1.0f, 1.006f + 0.020f * rsq };
+ 	float l = eye == 0 ? -T_OUT : -T_IN, r = eye == 0 ? T_IN : T_OUT;
+ 	for (int c = 0; c < 3; c++) {
+@@ -725,10 +750,21 @@
+ public:
+ 	uint32_t id = k_unTrackedDeviceIndexInvalid;
+ 	PropertyContainerHandle_t cont = 0; int ipd_mm = 63;
++	// true when /var/lib/q2/ipdmm holds something else than the lens distance
++	static bool byhand() { int mm = ipd_file(); float d = mm - GEO[0]; return mm && (d > 1 || d < -1); }
+ 	void PollIpd()
+ 	{
++		float old[5]; for (int i = 0; i < 5; i++) old[i] = GEO[i];
++		if (geo_ok && read_geo()) {
++			bool moved = false; for (int i = 1; i < 5; i++) moved |= __builtin_fabsf(GEO[i] - old[i]) > 0.02f;
++			if (moved && cont) {
++				Log("q2hmd: the lenses moved: distance %.2f mm; left %+.2f, right %+.2f mm toward the nose\n", GEO[0], GEO[1], GEO[3]);
++				VREvent_Data_t d = {}; g_host->VendorSpecificEvent(id, VREvent_LensDistortionChanged, d, 0);
++				if (!byhand()) { setVal<float>(cont, Prop_UserIpdMeters_Float, GEO[0] * 0.001f, k_unFloatPropertyTag); ipd_mm = (int)(GEO[0] + 0.5f); return; }
++			}
++		}
+ 		int mm = ipd_file();
+-		if (!mm || mm == ipd_mm || !cont) return;
++		if (!mm || mm == ipd_mm || !cont || (geo_ok && !byhand())) return;
+ 		ipd_mm = mm; setVal<float>(cont, Prop_UserIpdMeters_Float, mm / 1000.0f, k_unFloatPropertyTag);
+ 		Log("q2hmd: eye separation now %d mm\n", mm);
+ 	}
+@@ -742,10 +778,15 @@
+ 		setStr(c, Prop_TrackingSystemName_String, "q2hmd");
+ 		setStr(c, Prop_RenderModelName_String, "generic_hmd");
+ 		setVal<float>(c, Prop_DisplayFrequency_Float, (float)envi("Q2VR_HZ", 72), k_unFloatPropertyTag);
++		{   // the refresh rates to choose from: Steam's Performance tab crashes without a list; q2hzwatch applies the choice
++			float hz[2] = { 72, 90 }; PropertyWrite_t w = {}; w.prop = (ETrackedDeviceProperty)2080; w.writeType = PropertyWrite_Set;
++			w.pvBuffer = hz; w.unBufferSize = sizeof hz; w.unTag = k_unFloatPropertyTag; g_props->WritePropertyBatch(c, &w, 1);
++		}
+ 		// eye separation from the IPD slider position (Meta: 1 = 58 mm, 2 = 63 mm, 3 = 68 mm)
+ 		cont = c;
+ 		float ipd = IPDPOS == 1 ? 0.058f : IPDPOS == 3 ? 0.068f : 0.063f; int mm = ipd_file();
+ 		if (mm) ipd = mm / 1000.0f;
++		if (geo_ok && !byhand()) ipd = GEO[0] * 0.001f;
+ 		setVal<float>(c, Prop_UserIpdMeters_Float, ipd, k_unFloatPropertyTag); ipd_mm = (int)(ipd * 1000 + 0.5f);
+ 		Log("q2hmd: eyes: IPD %d mm (slider position %d), left eye on the %s half of the panel\n", ipd_mm, IPDPOS, envi("Q2VR_EYESWAP", 0) ? "lower" : "upper");
+ 		setVal<float>(c, Prop_UserHeadToEyeDepthMeters_Float, 0.0f, k_unFloatPropertyTag);
+@@ -852,9 +893,11 @@
+ 			const char *v = getenv("Q2VR_LENSADJ"); int sg = 1, n = 0;
+ 			if (v && *v == '-') { sg = -1; v++; }
+ 			while (v && *v >= '0' && *v <= '9') n = n * 10 + (*v++ - '0');
+-			LENS_IN += sg * n * 0.0001f;
++			LENS_ADJ = sg * n * 0.0001f; LENS_IN += LENS_ADJ;
+ 			if (n) Log("q2hmd: lens centre adjusted %+.1f mm toward the nose\n", sg * n * 0.1f);
+ 		}
++		geo_ok = read_geo();
++		if (geo_ok) Log("q2hmd: lens centres from the factory data: distance %.2f mm; left %+.2f mm toward the nose, %.2f up; right %+.2f, %.2f up\n", GEO[0], GEO[1], GEO[2], GEO[3], GEO[4]);
+ 		Log("q2hmd: lens model %s, IPD slider position %d: FOV inner %.3f outer %.3f up %.3f down %.3f (tan), lens %.1f mm in\n",
+ 		    OLDLENS ? "old" : "Meta Quest 2", IPDPOS, T_IN, T_OUT, T_UP, T_DN, LENS_IN * 1000);
+ 		Log("q2hmd: Init (host %p props %p)\n", (void *)g_host, (void *)g_props);
