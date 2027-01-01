@@ -572,5 +572,11 @@ Measured step by step on the headset (MemTotal). Horizon itself has 5832 MB; the
 - SteamOS mounts an overlay over `/etc` after systemd has read its units. Units added on the running system therefore do not start at boot; put them into the lower layer (`mount --bind / /mnt`, then `/mnt/etc/...`). `finish.sh` writes there anyway.
 
 ## Lenses, eyes and controllers exactly where Quest OS has them (2027-01-01)
+
+Measured in Quest OS with a small OpenXR app next to Meta's raw tracking records (same memory format the island reads), then compared sample by sample.
+
+- **Head:** Meta's head pose is the point midway between the eyes (0.0 mm, 0.00 degrees off). The old 7 cm upward offset in `q2metapose` was wrong; the default is now none (`island/metapose-eyes.patch`, `/var/lib/q2/meta_eye_offset`).
+- **Controllers:** grip = raw pose turned 60 degrees about x, moved (0, -30, +40) mm; aim = raw pose moved (0, 0, -55) mm. Fit error 0.03 mm / 0.01 degrees, both hands.
+  With the grip and aim points in SteamVR's `oculus_quest2_controller_*` models this gives `meta_ctl_offset` = `39.4 0 0 -0.007 0.03612 -0.03762` (left hand, mirrored for the right). Before, the grip was 68 mm and 39 degrees off.
 - **The eyes were swapped:** the panel's upper half (rows 0-1831) is in front of the right eye (see `tools/stereo_test.c`; it also follows from the driver's own rotation, where "right" is toward row 0), but SteamVR put the left eye there.
   Near things looked double, and every lens value acted on the wrong eye in the wrong direction, so the by-eye values of 2026-11-25 (`eyeshift` +40, `lensadj`) do not count any more. `/var/lib/q2/eyeswap` = 1 is now the default.

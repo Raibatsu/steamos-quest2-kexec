@@ -69,6 +69,8 @@ def() { [ -e "$S/$1" ] || printf '%s' "${2:-}" > "$S/$1"; }
 for f in island_nopc noaudio nobt noautostart; do def $f; done    # parts of the 4.19 port that this kernel replaces
 def stayawake $'1\n'; def q2ht_camera $'0\n'; def vrhz $'90\n'; def eyeshift $'0\n'; def eyeswap $'1\n'; def volkeys $'volume\n'; def volmode $'shift\n'
 # eyeswap: the panel's upper half is in front of the RIGHT eye
+# Meta's raw controller pose -> SteamVR's controller frame (degrees, metres, left hand; mirrored for the right): measured in Quest OS, see NOTES.md
+def meta_ctl_offset $'39.4 0 0 -0.007 0.03612 -0.03762\n'; def ctlmodel $'oculus_quest2_controller_\n'
 
 mkdir -p "$R/usr/lib/firmware/ath11k/QCA6390/hw2.0"
 install -m 644 "$F"/ath11k/* "$R/usr/lib/firmware/ath11k/QCA6390/hw2.0/"

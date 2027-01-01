@@ -156,7 +156,7 @@ step_module() {
 }
 
 step_stage1() { # busybox, the small ARM tools and the RAM disk
-  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c linux72/rootfs-patches/q2bright/driver_q2bright.cpp linux72/patches/steamvr-layer-sharpen.patch)$BUSYBOX_SHA$(headset_files)
+  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c linux72/rootfs-patches/q2bright/driver_q2bright.cpp linux72/rootfs-patches/island/metapose-eyes.patch linux72/patches/steamvr-layer-sharpen.patch)$BUSYBOX_SHA$(headset_files)
   fresh stage1 "$k" && return 0
   say "Building the start-up RAM disk and tools"; rm -f "$W/logs/stage1.log"
   local BB=$W/build/busybox T=$W/tools S=$W/build/stage1 C=$W/build/q2cam p
@@ -180,7 +180,8 @@ step_stage1() { # busybox, the small ARM tools and the RAM disk
   local A=(clang --target=aarch64-linux-android30 -O2 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib -fuse-ld=lld)
   quiet stage1 "${A[@]}" -shared -fPIC -Wl,-soname,libq2island.so -o "$T/libq2island.so" "$P/shim.c" "$I/stub/libc.so" "$I/stub/libdl.so"
   quiet stage1 "${A[@]}" -fPIE -pie -Wl,-z,now -Wl,--dynamic-linker=/system/bin/linker64 -o "$T/q2islandhost" "$P/host.c" "$I/stub/libc.so" "$I/stub/libdl.so"
-  quiet stage1 clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-builtin -fno-math-errno -fno-stack-protector -fuse-ld=lld -Wl,-z,noexecstack -o "$T/q2metapose" "$I/metapose.c"
+  rm -rf "$W/build/metapose"; mkdir -p "$W/build/metapose/src/island"; cp "$I/metapose.c" "$W/build/metapose/src/island/"; quiet stage1 patch -d "$W/build/metapose" -p1 -i "$P/metapose-eyes.patch"
+  quiet stage1 clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-builtin -fno-math-errno -fno-stack-protector -fuse-ld=lld -Wl,-z,noexecstack -o "$T/q2metapose" "$W/build/metapose/src/island/metapose.c"
   # the display layer for SteamVR, with sharpening added
   local V=$W/build/layer; rm -rf "$V"; cp -r "$W/src/port-$PORT_KERNEL_REV/image/src/layer" "$V"; quiet stage1 patch -d "$V" -p1 -i "$L72/patches/steamvr-layer-sharpen.patch"
   source_tree "$W/src/vulkan-headers" "$VULKAN_URL" "$VULKAN_REV"
