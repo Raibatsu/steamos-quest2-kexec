@@ -1,14 +1,18 @@
 #!/bin/sh
 # Start SteamVR by itself when SteamOS runs from the headset's internal storage (no PC there to ask for it). Off: touch /var/lib/q2/noautovr
+# While /run/q2busy exists the headset does not go to sleep: a start frozen halfway does not recover by itself
+restarted=; [ -e /run/q2busy ] && restarted=1; touch /run/q2busy
+trap 'rm -f /run/q2busy; systemctl stop q2-notice 2>/dev/null' EXIT
 [ -e /var/lib/q2/noautovr ] && exit 0
 [ "$(findmnt -no SOURCE /)" = /dev/mapper/q2root ] || exit 0
 # Steam's own menu inside SteamVR. Its start script ends while Steam keeps running, hence KillMode. Off: touch /var/lib/q2/noautosteam
 steam() {
   [ -e /var/lib/q2/noautosteam ] || pgrep -u steamos -x steam >/dev/null && return
   sleep 5; systemctl reset-failed q2-steam 2>/dev/null; systemd-run --collect --unit=q2-steam -p KillMode=process /usr/bin/q2steam start
+  j=0; while [ $j -lt 90 ] && ! pgrep -u steamos -x steamwebhelper >/dev/null; do sleep 1; j=$((j+1)); done; sleep 10    # until its menu is there
 }
 i=0; while [ $i -lt 40 ] && ! pgrep -x q2metapose >/dev/null && ! { systemctl -q is-active q2-headtrack && systemctl -q is-active q2-camd; }; do sleep 1; i=$((i+1)); done
-sleep 10
+[ -n "$restarted" ] || sleep 10
 systemctl start q2-desktop q2-vr; sleep 3; q2vr start
 # q2vrd waits up to 60 s for the desktop before it launches SteamVR, so asking again earlier would only throw that start away
 i=0; while [ $i -lt 90 ]; do

@@ -1,0 +1,14 @@
+SteamVR's start waited 60 seconds every time for a panel path that is not used any more (q2blit -G).
+--- a/usr/bin/q2vrd
++++ b/usr/bin/q2vrd
+@@ -41,8 +41,8 @@
+ while :; do
+   if [ -f $S/start ]; then
+     rm -f $S/start
+-    # wait for the desktop's GPU panel path (SteamVR frames go through it)
+-    n=0; while [ $n -lt 60 ] && ! { [ -f /dev/shm/q2warp ] && pgrep -a -x q2blit | grep -q -- ' -G '; }; do sleep 1; n=$((n+1)); done
++    # wait for the desktop (SteamVR's frames go to the screen directly)
++    n=0; while [ $n -lt 60 ] && ! pgrep -x q2blit >/dev/null; do sleep 1; n=$((n+1)); done
+     L "starting SteamVR"
+     N0=$(wc -l < "$CL" 2>/dev/null || echo 0)
+     ( k=0   # did Steam attach to this SteamVR?  (it can take ~1.5 min after Steam starts, desk-179)

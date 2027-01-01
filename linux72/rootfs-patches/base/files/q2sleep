@@ -28,6 +28,9 @@ def write(p, v):
 def run(cmd, t=10, **k):
     try: return subprocess.run(cmd, timeout=t, capture_output=True, text=True, **k)
     except (OSError, subprocess.TimeoutExpired) as e: log('%s: %s' % (cmd[0], e)); return None
+def busy():   # SteamVR is being restarted (q2picture, q2autovr); too old = left over
+    try: return time.time() - os.stat('/run/q2busy').st_mtime < 300
+    except OSError: return False
 def after():
     try: return max(0, int(read(SETTING, '60')))
     except ValueError: return 60
@@ -111,7 +114,7 @@ def serve():
     try: os.unlink(SOCK)
     except OSError: pass
     ctl = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); ctl.bind(SOCK); os.chmod(SOCK, 0o600)
-    prox = None; down = None; worn = None; off_at = None; battery_at = 0
+    later = False; prox = None; down = None; worn = None; off_at = None; battery_at = 0
     asleep = lambda: os.path.exists(MARK)
     log('ready; sleep after %d s without the headset on' % after())
     while True:
@@ -121,8 +124,11 @@ def serve():
             except OSError: pass
         now = time.monotonic()
         # the time without the headset counts only once SteamVR runs: its start must not be frozen halfway
-        if off_at is not None and not asleep() and read('/tmp/q2vr/state') != 'running': off_at = now
-        waits = [60.0 if asleep() else 10.0]
+        if off_at is not None and not asleep() and (read('/tmp/q2vr/state') != 'running' or busy()): off_at = now
+        if later and not busy():
+            later = False; off_at = None
+            if not asleep(): log('now that SteamVR is up'); sleep()
+        waits = [60.0 if asleep() else 2.0 if later else 10.0]
         if down is not None: waits.append(down + 3 - now)
         if off_at is not None and not asleep() and after(): waits.append(off_at + after() - now)
         ready = select.select([key, ctl] + ([prox] if prox is not None else []), [], [], max(0.0, min(waits)))[0]
@@ -135,11 +141,13 @@ def serve():
                     down = None
                     if asleep():
                         wake('power button'); off_at = time.monotonic() if worn is False else None
+                    elif busy(): later = not later; log('power button: sleep after the restart of SteamVR' if later else 'power button: no sleep after all')
                     else: log('power button'); off_at = None; sleep()
                     while select.select([key], [], [], 0)[0]: os.read(key, 24 * 64)    # presses while we were busy do not count
         if ctl in ready:
             m = ctl.recv(16)
-            if m == b'now': off_at = None; sleep()
+            if m == b'now' and busy(): later = True
+            elif m == b'now': off_at = None; sleep()
             elif m == b'wake': wake('asked'); off_at = time.monotonic() if worn is False else None
         if prox is not None and prox in ready:
             try: data = os.read(prox, 4096)

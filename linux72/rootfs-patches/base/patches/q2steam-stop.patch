@@ -1,0 +1,11 @@
+"q2steam stop" used to start a new Steam right after stopping the old one.
+--- a/usr/bin/q2steam
++++ b/usr/bin/q2steam
+@@ -114,6 +114,7 @@
+   done
+   for d in $(pgrep -u "$U" -x dbus-run-sessio); do grep -qa q2gamescope-vr /proc/$d/cmdline 2>/dev/null && kill -TERM $d 2>/dev/null; done
+ fi
++[ "$1" = stop ] && { L "stopped"; exit 0; }
+ # desk-253b: vrgpu mode - Steam's Vulkan (CEF/ANGLE and zink GL) on the same Turnip build as SteamVR (/opt/q2gpu)
+ Q2GPUICD=/opt/q2gpu/share/vulkan/icd.d/freedreno_icd.aarch64.json
+ if [ -f $Q2GPUICD ] && [ -e /tmp/q2vrgpu-on ]; then
