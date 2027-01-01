@@ -1,0 +1,8 @@
+[Unit]
+Description=Quest 2: watch for a refresh rate chosen in Steam
+
+[Path]
+PathChanged=/home/steamos/.local/share/Steam/config/steamvr.vrsettings
+
+[Install]
+WantedBy=multi-user.target

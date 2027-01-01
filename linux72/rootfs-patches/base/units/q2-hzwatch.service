@@ -1,0 +1,7 @@
+[Unit]
+Description=Quest 2: apply the refresh rate chosen in Steam
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/q2hzwatch

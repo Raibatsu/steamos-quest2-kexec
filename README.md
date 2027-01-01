@@ -69,8 +69,8 @@ Status: 2027-01-01, tested on one headset. Steam's menu works in VR and the firs
 | SteamOS on the headset's storage, without a PC | ✅ |
 | SteamVR and Steam's menu | 🔄 Usable at 72 Hz, but it still stutters, mostly when memory runs short. The picture is drawn at 75% size and enlarged by the screen hardware |
 | Games | 🔄 Celeste runs. Others are untested. SteamVR crashed once shortly after a game start; cause unknown |
-| Refresh rate | ✅ 72 and 90 Hz. ❌ 120 Hz: the screen stays black, so it is switched off for now |
 | Brightness | ✅ With the slider in Steam's menu |
+| Refresh rate | ✅ 72 and 90 Hz, also with the slider in Steam's Performance tab; SteamVR restarts for it (about 40 seconds). ❌ 120 Hz: the screen stays black, so it is switched off for now |
 | GPU, all 8 CPU cores, fan | ✅ The GPU can run at 670 MHz instead of Quest OS' limit of 587: `q2gpu mhz 670` in `./quest2.sh shell` (`q2gpu` shows all choices) |
 | Head and controller tracking | ✅ Position and rotation, by Meta's own tracker, which runs from the headset's own system partitions |
 | Lens distance | ✅ The picture follows the lenses, with the lens centres measured for your headset in the factory, as in Quest OS. Nothing to set up. After moving the lenses, the edges of the picture are only exact from the next SteamVR start |

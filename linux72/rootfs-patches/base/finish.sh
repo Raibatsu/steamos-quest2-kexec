@@ -11,7 +11,7 @@ rm -f "$R"/usr/bin/*.orig "$R"/usr/bin/*.rej
 
 install -m 755 "$B"/q2camlive "$B"/q2blobs "$B"/q2ctltrack "$B"/q2kexec "$R/usr/bin/"
 for d in usr/local/bin/busybox usr/bin/busybox-q2 usr/bin/q2busybox usr/lib/q2/busybox; do install -D -m 755 "$B/busybox" "$R/$d"; done
-install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2picture,q2ram,q2sleep,q2swap,q2lens,q2gpu,q2perf,q2video} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
+install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2picture,q2ram,q2sleep,q2swap,q2lens,q2gpu,q2perf,q2hzwatch,q2video} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
 # two helper loops took 12 % of a core together; they only look for new processes and Android containers
 sed -i 's/^  sleep 5$/  sleep 15/' "$R/usr/bin/q2vraffinity"; sed -i 's/^  sleep 2$/  sleep 10/' "$R/usr/bin/q2leptonlog"
 # the loop that waits for SteamVR to end searched all processes every second; now it looks at the one it knows
@@ -42,6 +42,7 @@ mkdir -p "$U/multi-user.target.wants" "$U/sysinit.target.wants"
 for f in "$P"/base/units/*.service "$P"/camera/*.service "$P"/radios/*.service; do rm -f "$U/${f##*/}"; install -m 644 "$f" "$U/"; done
 for u in audio camae camd ctltrack radios telnet usb0 kmsgudp acm-shell buttons headtrack autovr swap lens gpu perf sleep ram; do ln -sfn "../q2-$u.service" "$U/multi-user.target.wants/q2-$u.service"; done
 for u in usb0 kmsgudp acm-shell; do ln -sfn "../q2-$u.service" "$U/sysinit.target.wants/q2-$u.service"; done
+install -m 644 "$P/base/units/q2-hzwatch.path" "$U/"; ln -sfn ../q2-hzwatch.path "$U/multi-user.target.wants/q2-hzwatch.path"
 install -D -m 644 "$P/base/files/71-q2-backlight.rules" "$R/etc/udev/rules.d/71-q2-backlight.rules"
 rm -f "$U"/multi-user.target.wants/q2-{vr,desktop}.service    # started by quest2.sh or q2-autovr
 

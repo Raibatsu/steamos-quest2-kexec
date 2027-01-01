@@ -1,0 +1,17 @@
+#!/bin/bash
+# The refresh rate slider in Steam's Performance tab: Steam puts the choice into SteamVR's settings, here it becomes the real one.
+# Started by q2-hzwatch.path when that file changes. The screen, SteamVR and the menu change together, so SteamVR has to restart:
+# right away when no game runs, otherwise the new rate counts from the next start. Off: touch /var/lib/q2/nohzwatch
+F=/home/steamos/.local/share/Steam/config/steamvr.vrsettings; D=/var/lib/q2
+[ -e $D/nohzwatch ] && exit 0
+ready() { [ "$(cat /tmp/q2vr/state 2>/dev/null)" = running ] && ! systemctl -q is-active q2-picture && pgrep -x vrcompositor >/dev/null; }
+ready || exit 0
+sleep 2; ready || exit 0
+# SteamVR leaves a setting out of the file when it has its default value, 90 here
+new=$(python3 -I -c 'import json, sys; print(round(float(json.load(open(sys.argv[1]))["steamvr"].get("preferredRefreshRate", 90))))' "$F" 2>/dev/null) || exit 0
+old=$(cat $D/vrhz 2>/dev/null); old=${old:-72}
+case "$new" in "$old") exit 0 ;; 72|90) ;; *) exit 0 ;; esac
+echo "$new" > $D/vrhz
+if pgrep -f 'SteamLaunch AppId=' >/dev/null; then echo "refresh rate: $new Hz from the next start of SteamVR, a game is running"; exit 0; fi
+echo "refresh rate: $old -> $new Hz, restarting SteamVR"
+systemd-run -q --collect --unit=q2-picture /usr/bin/q2picture restart
