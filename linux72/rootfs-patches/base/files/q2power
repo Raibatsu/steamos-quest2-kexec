@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""q2power        show what it does now
+q2power run    the service (q2-power.service): less power while no game runs, and the fan only as fast as needed
+
+Steam's performance profiles (Performance tab) choose how:
+  Balanced     games: full speed.  Menu: low processor and graphics speed, full speed for some seconds after a button, trigger or stick
+  Powersave    low speed always, in games too
+  Performance  full speed always
+Web pages in Steam (the Store plays trailers for ever, also after it was left: almost two processor cores) are paused when no controller was
+touched for a minute, and during a game until the Steam button is pressed.
+A manual GPU clock from the same tab wins.  Off: touch /var/lib/q2/nopower, then restart the service (fan and speeds go back to full)."""
+import glob, mmap, os, select, signal, struct, subprocess, sys, time
+CPU = '/sys/devices/system/cpu/cpufreq/policy%d/scaling_%s'; GPU = '/sys/class/devfreq/3d00000.gpu/max_freq'
+FULL = {0: 1804800, 4: 2419200, 7: 2841600}; LOW = {0: 1075200, 4: 1056000, 7: 1075200}
+STATE = '/run/q2power'; AWAKE_AFTER_INPUT = 8
+
+def read(f, d=''):
+    try: return open(f).read().strip()
+    except (OSError, ValueError): return d
+def write(f, v):
+    if f and read(f) != str(v):
+        try: open(f, 'w').write(str(v))
+        except OSError as e: print('%s: %s' % (f, e), flush=True)
+def manager(what):    # what was chosen in Steam
+    try: return subprocess.run(['busctl', '--system', '--timeout=2', 'get-property', 'com.steampowered.SteamOSManager1', '/com/steampowered/SteamOSManager1',
+                                'com.steampowered.SteamOSManager1.RootManager', what], capture_output=True, text=True, timeout=4).stdout.strip()[3:-1]
+    except (OSError, subprocess.TimeoutExpired): return ''
+def game():
+    for p in os.listdir('/proc'):
+        if p.isdigit():
+            try: c = open('/proc/%s/cmdline' % p, 'rb').read()
+            except OSError: continue
+            if b'SteamLaunch\0AppId=' in c or c.split(b'\0')[0].endswith((b'/vrlink', b'/streaming_client')): return True
+    return False
+def hottest():
+    return max([int(read(z + '/temp', '0')) / 1000 for z in ZONES] or [99])
+def fan_for(t):   # 35 % is 4900 rpm; all of it from 75 C on
+    return 90 if t <= 56 else 255 if t >= 75 else round(90 + (t - 56) / 19 * 165)
+def speeds(slow, gpu):
+    for p in FULL:
+        write(CPU % (p, 'max_freq'), (LOW if slow else FULL)[p]); write(CPU % (p, 'governor'), 'schedutil' if slow else 'performance')
+    if gpu: write(GPU, gpu)
+
+class Hands:   # the Touch controllers' buttons, as the SteamVR driver reads them
+    def __init__(self): self.m = None
+    touched = menu = False
+    def used(self):
+        self.touched = self.menu = False
+        try:
+            if not self.m: self.m = mmap.mmap(os.open('/dev/shm/q2ctl', os.O_RDONLY), 4096, prot=mmap.PROT_READ)
+            for o in (8, 136):
+                v = struct.unpack_from('<6d', self.m, o + 64)    # trigger, grip, stick x, stick y, buttons, fingers on the buttons
+                self.touched |= v[5] != 0; self.menu |= bool(int(v[4]) & 8)
+                if v[4] or any(abs(x) > 0.25 for x in v[:4]): return True
+        except (OSError, ValueError, struct.error): self.m = None
+        return False
+class Pages:   # the web pages Steam shows: every page process but the first, which draws Steam's own menu
+    def __init__(self): self.time = {}; self.paused = set()
+    def find(self):
+        procs = {}
+        for p in os.listdir('/proc'):
+            if p.isdigit() and read('/proc/%s/comm' % p) == 'steamwebhelper':
+                try: f = open('/proc/%s/stat' % p).read().rsplit(')', 1)[1].split(); z = b'--type=zygote' in open('/proc/%s/cmdline' % p, 'rb').read() or b'--type=renderer' in open('/proc/%s/cmdline' % p, 'rb').read()
+                except OSError: continue
+                procs[int(p)] = (int(f[1]), int(f[19]), int(f[11]) + int(f[12]), z)
+        r = sorted((v[1], p, v[2]) for p, v in procs.items() if v[3] and v[0] in procs and procs[v[0]][3])
+        return [(p, t) for _, p, t in r[1:]]
+    def pause(self, seconds):    # only those that are busy: more than 10 % of a core since the last look
+        new = dict(self.find())
+        for p, t in new.items():
+            if p not in self.paused and p in self.time and t - self.time[p] > 10 * seconds:
+                try: os.kill(p, signal.SIGSTOP); self.paused.add(p); print('web page paused (%d)' % p, flush=True)
+                except OSError: pass
+        self.time = new; self.paused &= set(new)
+    def go_on(self):
+        for p in self.paused:
+            try:
+                if read('/proc/%d/comm' % p) == 'steamwebhelper': os.kill(p, signal.SIGCONT)
+            except OSError: pass
+        if self.paused: print('web pages go on', flush=True)
+        self.paused.clear(); self.time = {}
+
+def pads():
+    out = {}
+    for d in glob.glob('/sys/class/input/js*/device'):
+        if read(d + '/name').startswith('Device 0x'): continue    # the Touch controllers again
+        for e in glob.glob(d + '/event*'):
+            try: f = os.open('/dev/input/' + os.path.basename(e), os.O_RDONLY | os.O_NONBLOCK); out[f] = e
+            except OSError: pass
+    return out
+
+def serve():
+    fan = next((h + '/pwm1' for h in glob.glob('/sys/class/hwmon/*') if read(h + '/name') == 'pwmfan'), None)
+    pages = Pages(); touched = menu = time.monotonic()
+    def end(*_): pages.go_on(); write(fan, 255); speeds(False, None); sys.exit(0)
+    signal.signal(signal.SIGTERM, end); signal.signal(signal.SIGINT, end)
+    hands = Hands(); js = {}; used = time.monotonic(); next_look = 0; level = 255.0; playing = True; profile = 'Balanced'; manual = False; was = None; top = 587
+    while True:
+        r = select.select(list(js), [], [], 0.25)[0]
+        for f in r:
+            try: data = os.read(f, 4096)
+            except BlockingIOError: continue
+            except OSError: os.close(f); del js[f]; continue
+            e = [(t, c, v) for _, _, t, c, v in struct.iter_unpack('<qqHHi', data[:len(data) // 24 * 24])]
+            if any(t == 1 or t == 3 and abs(v) > 9000 for t, _, v in e): used = touched = time.monotonic()
+            if (1, 316, 1) in e: menu = time.monotonic()    # the Steam/Xbox button
+        now = time.monotonic()
+        if os.path.exists('/run/q2sleep.asleep'): next_look = 0; used = now; time.sleep(0.75); continue    # q2sleep has the fan now
+        if hands.used(): used = touched = now
+        if hands.touched: touched = now
+        if hands.menu: menu = now
+        if playing and now - menu < 60 and touched == now: menu = now    # the menu is in use
+        starting = read('/tmp/q2vr/state') != 'running' or os.path.exists('/run/q2busy')
+        if now >= next_look:
+            next_look = now + 3
+            t = hottest(); want = fan_for(t); level = want if want > level else max(want, level - 25); write(fan, round(level))    # up at once, down slowly
+            playing = game(); profile = manager('PerformanceProfile') or profile; manual = manager('GpuPerformanceLevel') == 'manual'
+            if manual: write(GPU, read(GPU.replace('max_freq', 'min_freq')))    # steamos-manager sets both to the chosen clock; undo what we wrote meanwhile
+            top = 670 if read('/var/lib/q2/gpumhz') == '670' else 587
+            if now - touched > 60 and not starting or playing and now - menu > 60: pages.pause(3)
+            for f in js: os.close(f)
+            js = pads()
+            write(STATE, '%s, %s, %s, %.0f C, fan %d %%\n' % (profile, 'a game runs' if playing else 'no game', was or '', t, round(level / 2.55)))
+        if pages.paused and (starting or not (now - touched > 60 or playing and now - menu > 60)): pages.go_on()
+        slow = not starting and (profile == 'Powersave' or profile != 'Performance' and not playing and now - used > AWAKE_AFTER_INPUT)
+        # the picture needs up to 8 ms of GPU time at 441 MHz: fits in a frame at 72 Hz, not safely at 90
+        speeds(slow, None if manual else (441600000 if read('/var/lib/q2/vrhz') != '90' else 587000000) if slow else top * 1000000)
+        if was != ('low speed' if slow else 'full speed'): was = 'low speed' if slow else 'full speed'; print('%s (%s, %s)' % (was, profile, 'game' if playing else 'no game'), flush=True)
+
+ZONES = [z for z in glob.glob('/sys/class/thermal/thermal_zone*') if read(z + '/type').startswith(('cpu', 'gpu', 'cluster'))]
+if __name__ == '__main__':
+    if sys.argv[1:] == ['run']:
+        if os.path.exists('/var/lib/q2/nopower'): sys.exit(0)
+        serve()
+    print(read(STATE, 'not running') if not sys.argv[1:] else __doc__)

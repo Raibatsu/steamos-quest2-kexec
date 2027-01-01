@@ -1,0 +1,11 @@
+[Unit]
+Description=Quest 2: less power while no game runs, fan by temperature
+After=q2-gpu.service q2-sleep.service
+
+[Service]
+ExecStart=/usr/bin/q2power run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -78,6 +78,7 @@ Status: 2027-01-01, tested on one headset. Steam's menu works in VR and the firs
 | Volume and power buttons | ✅ The volume buttons change the volume. Power: a short press is sleep or wake up, holding it for 3 seconds shuts down |
 | Wi-Fi | ✅ Reconnects by itself after a restart |
 | Bluetooth | ✅ Starts; pairing is untested |
+| Battery life | 🔄 The menu uses about 6 W instead of 7.3: slow while nothing happens, full speed in games and after a button press, fan by temperature (`q2power`). Steam's Performance tab has the profiles Balanced, Powersave and Performance |
 | Charging and battery level | ✅ Charging works; the battery percentage is inaccurate |
 | Memory | 5.4 GB of the headset's 6 GB, plus a swap file. About 0.6 GB of that arrives shortly after SteamVR has started (`q2ram` shows it) |
 | Sleep | ✅ The headset sleeps one minute after you take it off (`q2sleep after <seconds>`, 0 = never) and wakes up when you put it on. Steam, SteamVR and games are paused where they are, downloads too. It uses about 1.3 W instead of 8 W. Head and controller tracking continue after waking up. Not yet tested with a game |
