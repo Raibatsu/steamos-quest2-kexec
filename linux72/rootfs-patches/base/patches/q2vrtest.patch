@@ -1,5 +1,14 @@
 --- a/usr/bin/q2vrtest
 +++ b/usr/bin/q2vrtest
+@@ -81,7 +81,7 @@
+   "driver_q2hmd": { "enable": true },
+   "driver_cv": { "enable": false },
+   "driver_lighthouse": { "enable": false },
+-  "dashboard": { "enableDashboard": true, "steamMatchesHMDFramerate": DASHMATCH,
++  "dashboard": { "enableDashboard": true, "enableLTCReflections": false, "steamMatchesHMDFramerate": DASHMATCH,
+                  "allowSystemShutdown": true, "allowSystemRestart": true, "allowSystemSleep": true }
+ }
+ EOF
 @@ -239,6 +239,11 @@
              print('LOG /pose/grip profile copy failed: %s' % e)
      src = {'a': 'a', 'x': 'a', 'b': 'b', 'y': 'b', 'system': 'sys', 'menu': 'sys', 'application_menu': 'sys',
