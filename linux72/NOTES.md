@@ -521,3 +521,27 @@ Measured step by step on the headset (MemTotal). Horizon itself has 5832 MB; the
 - ramoops lies in a region that Horizon reserves without no-map, so it showed up as "reserved" RAM: `q2ram_reserve()` skips everything in `/reserved-memory`.
 - Thousands of reserved pieces make `reserve_memblock_reserved_regions()` quadratic (13 s in QEMU): skipped. `INIT_MEMBLOCK_REGIONS` is 28672 now.
 - The claim of the payload window is retried for 5 s: one busy page used to refuse the whole start with -16.
+
+## Less processor time for SteamVR, newer Mesa (2027-01-01)
+- SteamOS uses Mesa (Turnip) for everything; Qualcomm's closed driver only exists in Quest OS. Measured awake in Steam's menu, percent of one core:
+- **vrcompositor 76 % -> 19 %.** Two loops that only waited:
+  - Mesa's `wait_for_available` (`tu_query_pool.cc`) reads the clock without a pause, and the compositor waits there for its timestamps in every frame: about 50 %. Our SteamVR layer now asks without `VK_QUERY_RESULT_WAIT_BIT`
+    and sleeps 50 us in between, so no change to Mesa is needed. Off: `Q2VR_QUERYSLEEP=0`.
+  - The layer's own thread for semaphores shared between programs asked the kernel for each of them every 250 us (about 15000 calls a second): 23 %, and 8 % more in vrwebhelper. Now only when the other side moved the counter or one of our
+    submits has yet to signal, and all of them every 4 ms as a safety net (the log says when only that found a change). Off: `Q2VR_SEMLAZY=0`.
+- Helper scripts started over 40 programs a second (`sleep`, `cat`, `renice` once per thread, `pgrep`); about half now. The firmware watchdog in `q2island-inner` is unchanged.
+- **Mesa 26.3.3** (Mesa's own release, no changes) instead of a development version of 2026-10-07: same GPU time in the menu (6.1 ms per frame both), so the reason to update is fixes, not speed. `tools/build_mesa.sh` builds it; to update, give it a
+  version and checksum. `quest2.sh` does not do this yet and still installs the older one.
+- No gain: processor clocks chosen by the kernel (`schedutil`) instead of always the highest: 7.3 W against 7.2-7.8 W for the whole headset, and a few slower frames.
+- **The bar below Steam's menu turned into a thin strip and did not react to the controllers.** gamescope (`handle_desktop_window`) stretches every window to 1920x1080 unless it already carries `STEAM_GAMESCOPE_VROVERLAY_TARGET` or belongs to a
+  process named exactly `steamwebhelper`. Ours was `steamwebhelper.q2real`, so it was a race. SteamVR kept 1800x120 for the pointer, and Steam recomputes the cut-out only when the content changes, not the window. Steam's program now keeps its name and
+  `steamwebhelper.sh` starts `steamwebhelper.q2wrap` first. A link with the right name is not enough: Chromium renames itself after `/proc/self/exe`.
+- **VR games: sound, but SteamVR's empty room instead of the picture (2027-01-01).** First try with a VR game (Keep Talking and Nobody Explodes, Unity 2017, Proton 11 ARM64). Its SteamVR log: `vkImportSemaphoreFdKHR failed with error -13`,
+  `Failed to create sync texture`. Our layer emulated shared timeline semaphores (needed on KGSL) with a memfd that only programs with the layer understand; games run without it. On the msm driver, Turnip shares them itself (DRM syncobj), tested in both
+  directions between Mesa 26.3.3 (compositor) and SteamOS's 26.3.0-devel (games). The layer now leaves them to the driver; `Q2VR_SEMNATIVE=0` brings the emulation back. The `ImportVulkanImage Invalid texture 0x0` lines are six skybox pictures, not the game's.
+- **VR games: laggy head tracking.** The game's GPU work kept the compositor from its turn (no preemption on this chip): 27 screen updates per second in the first try, 43 with the picture fixed. Turnip drew this game (4x MSAA, 1620x1932 per eye) without tiles; with `gmem` in
+  `TU_DEBUG_FILE` (read while the game runs): 27 -> 17.5 ms per frame, 146 -> 3 dropped, 72 updates per second, the game itself at 36 fps. `q2launchwrap` sets it for every game; `/var/lib/q2/nogmem` switches it off. For 72 fps the game needs fewer pixels or less anti-aliasing.
+  Untried: `msm.enable_preemption=1` (this kernel switches only between submits on a650) and `msm.num_hw_submissions` below 8. `steam://rungameid/` starts the flat version of this game, `steam://launch/341800/vr` the VR one.
+- **No buttons in a VR game, controllers fine in Steam's menu.** SteamVR opens `config/legacy_actions.json` and `input/remapping_*.json` relative to its start folder (`bin/linuxarm64`; seen with strace), so every game without its own SteamVR layout got "Error loading action
+  manifest ... FileNotFound" and no input. `finish.sh` links both folders there. The controllers present themselves as `frame_controller` because this SteamVR is made for it; SteamVR shows them as `oculus_touch` to games that have a layout for that. Its translation turns
+  X into `dpad_down` and Y into the other D-pad directions; `q2vrtest` fed `x`/`y` instead (on the Frame, those are on the right hand): X and Y were dead and the right A and B pressed two buttons. Flat games are not affected, Steam reads the kernel's input devices.

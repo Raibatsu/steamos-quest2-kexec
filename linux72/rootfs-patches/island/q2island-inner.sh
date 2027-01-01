@@ -22,6 +22,9 @@ cleanup() {
   dmesg | tail -n +$((DM0+1)) | tail -n 3000 > $O/dmesg-island.txt 2>/dev/null
   log "cleanup done"
 }
+# waiting without starting a program for it: the loops below did that over ten times a second
+exec {NAP}<> <(:)
+nap() { read -rt "$1" -u $NAP || :; }
 abort() { log "ABORT: $*"; cleanup; exit 1; }
 trap cleanup EXIT
 trap "exit 1" TERM INT HUP
@@ -152,7 +155,7 @@ vintf_lost() {
     i=$(echo "$l" | sed -nE 's/.*::(I[A-Za-z0-9]+)\/.*/\1/p'); [ -n "$i" ] || continue
     grep -rqsw "$i" $RUN/parts/*/etc/vintf $RUN/parts/*/system/etc/vintf && echo "$l"; done | head -2 | tr '\n' ' '
 }
-alive() { kill -0 $(cat $RUN/$1.pid 2>/dev/null) 2>/dev/null; }
+alive() { local p=; { read -r p < $RUN/$1.pid; } 2>/dev/null; [ -n "$p" ] && kill -0 $p 2>/dev/null; }
 # services Android's init would start on request (ctl.start / ctl.interface_start).  ONLY these are allowed; every
 # other request is logged and refused.  None of them touches firmware.
 CTLN=0
@@ -215,7 +218,7 @@ fwloader() {
       if [ -n "$f" ]; then echo 1 > "$d/loading"; cat "$f" > "$d/data"; echo 0 > "$d/loading"; log "  firmware served: $n"
       else echo -1 > "$d/loading"; log "  firmware not found: $n"; fi
     done
-    sleep 0.1
+    nap 0.1
   done
 }
 fwloader & FWL=$!
@@ -361,7 +364,7 @@ PYSHM
     { grep -a -i -E "remote|controller|pulsar|paired|constellation|handed|ctrl" $O/logcat.log 2>/dev/null | grep -v q2props | tail -n 600; } > $O/logcat-controllers.txt
     tar -czf /var/log/q2/island_live.bin -C $O $(cd $O && ls -d snap* run.txt standins.log logcat-controllers.txt sensors.log controllercal-list.txt 2>/dev/null) 2>/dev/null   # exported by Ctrl+Alt+U while live
 }
-nows() { cut -d. -f1 /proc/uptime; }   # desk-251g: seconds since boot (the wall clock jumps when network time arrives)
+nows() { local u; read -r u _ < /proc/uptime; echo "${u%%.*}"; }   # desk-251g: seconds since boot (the wall clock jumps when network time arrives)
 T0=$(nows); snap=0; CTLT=""; csnap=0; AGAIN=0; AGAINT=0
 # desk-247: hand Meta's head pose to the SteamVR driver (/dev/shm/q2pose) - reads the tracker's memory, writes nothing to it
 $Q/q2metapose $(cat $RUN/tracking.pid) > /dev/null 2>&1 & MP=$!; PIDS="$PIDS $MP"; log "started q2metapose (pid $MP): Meta head + controller poses -> SteamVR"
@@ -379,7 +382,7 @@ while [ $(( $(nows) - T0 )) -lt $LIMIT ]; do
   [ -e $RUN/stop ] && { log "stop requested"; break; }
   # desk-249: higher CPU priority (nice -10) for every thread of Meta's tracker and sensors service, re-applied every
   # 15 s for new threads - SteamVR's dashboard was delaying their head updates by up to 27 ms
-  if [ $(( ($(nows) - T0) % 15 )) = 0 ]; then for n in tracking sensors; do P=$(cat $RUN/$n.pid 2>/dev/null); [ -n "$P" ] && for t in /proc/$P/task/*; do renice -n -10 -p ${t##*/} >/dev/null 2>&1; done; done; fi
+  if [ $(( ($(nows) - T0) % 15 )) = 0 ]; then for n in tracking sensors; do P=$(cat $RUN/$n.pid 2>/dev/null); [ -n "$P" ] && { T=(/proc/$P/task/*); renice -n -10 -p ${T[@]##*/} >/dev/null 2>&1; }; done; fi
   [ $(( ($(nows) - T0) % 60 )) = 0 ] && cp $O/run.txt /var/log/q2/island-test.txt 2>/dev/null
   watchdog || exit 1
   serve_ctl
@@ -436,7 +439,7 @@ while [ $(( $(nows) - T0 )) -lt $LIMIT ]; do
   if [ $el -ge $((10 + snap * 10)) ] && [ $snap -lt 4 ]; then snap=$((snap+1)); take_snap snap$snap; fi
   # desk-251g: two more ~12 s and ~16 s after the controllers were announced (move both controllers in view then)
   if [ -n "$CTLT" ] && [ $csnap -lt 2 ] && [ $(nows) -ge $(( CTLT + 12 + csnap * 4 )) ]; then csnap=$((csnap+1)); take_snap snapctl$csnap; fi
-  sleep 1
+  nap 1
 done
 log "== test time over"
 [ -e $RUN/crashed ] && exit 3

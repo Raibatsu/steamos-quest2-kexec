@@ -1,6 +1,18 @@
 --- a/usr/bin/q2vrtest
 +++ b/usr/bin/q2vrtest
-@@ -298,13 +298,13 @@
+@@ -239,6 +239,11 @@
+             print('LOG /pose/grip profile copy failed: %s' % e)
+     src = {'a': 'a', 'x': 'a', 'b': 'b', 'y': 'b', 'system': 'sys', 'menu': 'sys', 'application_menu': 'sys',
+            'trigger': 't', 'grip': 'g', 'squeeze': 'g', 'joystick': 'k', 'thumbstick': 'k', 'trackpad': 'k', 'thumbrest': 'r'}
++    if pick == 'frame_controller':
++        # The Steam Frame's left controller has a D-pad where ours has X and Y; its x and y are on the right one.  SteamVR's layouts for
++        # Quest controllers and older games turn X into dpad_down and Y into any other dpad direction.  Feeding x and y made the
++        # right A and B press two buttons at once, and X and Y did nothing in games.
++        del src['x'], src['y']; src.update({'dpad_down': 'a', 'dpad_left': 'b'})
+     comps = []; skipped = []
+     isrc = j.get('input_source') or {}
+     stick = any(isinstance(d, dict) and d.get('type') == 'joystick' for d in isrc.values())
+@@ -298,13 +303,13 @@
  # the parameter here (/var/lib/q2/dfpsppm) only matters for a kernel that recomputes on switch.
  DPPM=$(cat /var/lib/q2/dfpsppm 2>/dev/null | tr -cd 0-9-); DPPM=${DPPM:-0}   # desk-408: 0 - the clock is nominal (q2vblank: 90.0013 Hz); the 72.507 was q2blit's drifting estimate
  [ -w /sys/module/msm_drm/parameters/q2_dfps_ppm ] && echo "$DPPM" > /sys/module/msm_drm/parameters/q2_dfps_ppm
@@ -18,7 +30,7 @@
  PHOTON=$(cat /var/lib/q2/photonms 2>/dev/null | tr -cd 0-9); PHOTON=${PHOTON:-$PDEF}   # desk-140: 16 -> 22 ms (layer copy + panel copy + scan-out measured ~20 ms); Ctrl+Alt+P cycles
  # real-time scheduling for the compositor (it asks for priority 80 and was refused) and for the panel copy
  mkdir -p /etc/security/limits.d; printf '%s - rtprio 95\n%s - nice -20\n' $U $U > /etc/security/limits.d/90-q2vr.conf
-@@ -378,8 +378,9 @@
+@@ -378,8 +383,9 @@
  # desk-367: late reprojection (timewarp) in the display layer; /var/lib/q2/tw: 0 (default) = the transfer copy (1.45 ms
  # of GPU a frame; it stalled to ~9 fps only under Facet), 2 = plain shader copy (exact pixels, ~2.0 ms), 1 = timewarp
  # (render pose held per tick, re-aimed at the newest pose; resamples the finished picture)
@@ -29,7 +41,7 @@
  export Q2VR_EYESWAP=$EYESWAP Q2VR_IPDPOS=$IPDPOS Q2VR_OLDLENS=$OLDLENS Q2VR_HZ=$VRHZ Q2VR_PHOTON_MS=$PHOTON Q2VR_CTLTYPE="$CTLTYPE" Q2VR_CTLPROFILE="$CTLPROF" Q2VR_CTLCOMP="$CTLCOMP" Q2VR_CTLMODEL="$CTLMODEL"
  # desk-410: SteamVR's thread watchdogs abort vrserver / vrcompositor when a thread stalls ~5 s.  With an Android game
  # near the memory limit, a reclaim stall tripped them ("Failed Watchdog timeout in thread Web ... Aborting", then
-@@ -462,6 +463,6 @@
+@@ -462,6 +468,6 @@
    exec env Q2VR_LEVEL=$NL "$0" "$ORIGT"
  fi
  [ "$T" -ge 60 ] && { [ "$LVL" -ge 2 ] && rm -f /var/lib/q2/vrlevel2 || echo $LVL > /var/lib/q2/vrlevel2; }   # this level ran: remember it (level 2 is never kept)

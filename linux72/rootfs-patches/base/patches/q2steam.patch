@@ -1,7 +1,9 @@
 Games: every start goes through q2launchwrap also with the newer Steam layout, and PC games get the system graphics driver instead of ours.
+Steam's menu program keeps its real name (steamwebhelper), so that gamescope does not stretch its windows.
+Games draw in tiles (GMEM): see the comment in q2launchwrap.
 --- a/usr/bin/q2steam
 +++ b/usr/bin/q2steam
-@@ -164,6 +164,12 @@
+@@ -164,6 +164,15 @@
  #    only; they leaked into games (OneShot's Proton loaded the layer: "q2vrdisplay: instance created" in every process)
  #  - Proton writes its log (PROTON_LOG=1) to ~/q2proton/steam-<appid>.log, which goes out with Ctrl+Alt+U
  for v in $(env | sed -n 's/^\(Q2VR_[A-Z0-9_]*\)=.*/\1/p; s/^\(Q2B_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done
@@ -10,11 +12,14 @@ Games: every start goes through q2launchwrap also with the newer Steam layout, a
 +if [ ! -e /dev/kgsl-3d0 ]; then
 +  unset LIBGL_DRIVERS_PATH VK_ICD_FILENAMES __EGL_VENDOR_LIBRARY_FILENAMES TU_KGSL_PRIO
 +  LD_LIBRARY_PATH=$(printf %s "$LD_LIBRARY_PATH" | tr : '\n' | grep -vx /opt/q2gpu/lib | paste -sd:); export LD_LIBRARY_PATH; [ -n "$LD_LIBRARY_PATH" ] || unset LD_LIBRARY_PATH
++  # Draw in tiles (GMEM). The driver's own choice was wrong for a VR game with 4x anti-aliasing: 27 instead of 17.6 ms per frame, and SteamVR got its turn
++  # too late. The driver reads this file while a game runs: TU_DEBUG_FILE comes from Steam. A value already in it stays. Off: /var/lib/q2/nogmem
++  if [ -n "$TU_DEBUG_FILE" ] && [ ! -s "$TU_DEBUG_FILE" ] && [ ! -e /var/lib/q2/nogmem ]; then echo gmem > "$TU_DEBUG_FILE"; fi
 +fi
  # desk-307: +process = who ends the game (TerminateProcess / exit codes); -unwind = drops the bulk of the noise
  export PROTON_LOG="${PROTON_LOG:-+process,-unwind,+dialog}" PROTON_LOG_DIR="${PROTON_LOG_DIR:-$HOME/q2proton}"
  # desk-307: the "+" desktop (steamos-nested-desktop -> nested Plasma): gamescope's WSI layer aborted its kwin_wayland
-@@ -187,7 +193,9 @@
+@@ -187,7 +196,9 @@
  PDX=""; for a in "$@"; do case "$a" in */proton) PDX=$(dirname "$a");; esac; done
  [ -n "$PDX" ] && [ ! -e /var/lib/q2/norubyfix ] && echo "$(date '+%F %T') q2rubyfix: $(/usr/bin/q2rubyfix "$PDX" 2>>/var/log/q2/proton-fix.txt)" >> "$PROTON_LOG_DIR/launches.txt" 2>/dev/null
  echo "$(date '+%F %T') launch: $*" >> "$PROTON_LOG_DIR/launches.txt" 2>/dev/null
@@ -25,7 +30,7 @@ Games: every start goes through q2launchwrap also with the newer Steam layout, a
  # desk-306: the game's Proton log straight into the log folder (the export did not pick ~/q2proton up)
  # desk-307: start + every error / process line + a long tail, without the emulator's noise (export limit 2 MB)
  { echo "== $(date '+%F %T') game ended with $rc: $*"; L=$(ls -t "$PROTON_LOG_DIR"/steam-*.log 2>/dev/null | head -n 1)
-@@ -283,7 +291,14 @@
+@@ -283,7 +294,14 @@
        if [ -x /usr/local/bin/q2launchwrap ] && [ ! -e /var/lib/q2/nolaunchwrap ] && [ -e "\$S" ] && [ "\$(readlink "\$W/steam-launch-wrapper" 2>/dev/null)" != /usr/local/bin/q2launchwrap ] && [ -d "\$W" ] && [ ! -L "\$W" ]; then
          ln -sf /usr/local/bin/q2launchwrap "\$W/steam-launch-wrapper"; echo "[\$(date '+%F %T')] q2: games start through q2launchwrap" >> /tmp/q2steam-exits.log
        fi
@@ -41,3 +46,54 @@ Games: every start goes through q2launchwrap also with the newer Steam layout, a
          if [ -d "\$W" ]; then ln -sf "\$S" "\$W/steam-launch-wrapper"; elif [ ! -e "\$W" ]; then ln -sfn "$SD/linuxarm64" "\$W"; fi
          echo "[\$(date '+%F %T')] q2: game links: steam-launch-wrapper put into ~/.steam/sdkarm64 (\$(ls "\$W" 2>&1 | tr '\\n' ' '))" >> /tmp/q2steam-exits.log
        fi
+@@ -361,11 +379,12 @@
+ chmod 755 /tmp/q2steam-run.sh
+ # steamwebhelper wrapper: appends Chromium switches from /var/lib/q2/cefflags (used to pick a GPU path that actually shows up)
+ WH="$SD/steamrtarm64/steamwebhelper"
+-# desk-291: re-written whenever it is not the current version (desk-285's change never reached the installed wrapper)
+-if [ -f "$WH.q2real" ] && ! grep -q 'q2wrap297' "$WH" 2>/dev/null && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" != '177ELF' ]; then rm -f "$WH"; cp -p "$WH.q2real" "$WH"; fi
+-if [ -f "$WH" ] && [ "$(head -c 4 "$WH" | od -An -c | tr -d ' ')" = '177ELF' ]; then
+-  mv -f "$WH" "$WH.q2real"
+-  cat > "$WH" <<'WRAP'
++# It is a file of its own, started by Steam's steamwebhelper.sh. Steam's program keeps its name: gamescope leaves the windows of "steamwebhelper" alone, but as
++# "steamwebhelper.q2real" (until 2027-01-01) it sometimes stretched the bar below Steam's menu to 1920x1080: a thin strip that did not react to the controllers
++iself() { [ "$(head -c 4 "$1" 2>/dev/null | od -An -c | tr -d ' ')" = '177ELF' ]; }
++if [ -f "$WH.q2real" ]; then if iself "$WH"; then rm -f "$WH.q2real"; else mv -f "$WH.q2real" "$WH"; fi; fi; rm -rf "$WH.d"
++if iself "$WH"; then
++  cat > "$WH.q2wrap" <<'WRAP'
+ #!/bin/sh
+ # q2wrap297 - q2 wrapper: /var/lib/q2/cefflags holds tokens: -switch (Chromium), VAR=value (export), unset:VAR
+ A=""
+@@ -383,10 +402,11 @@
+   GLT=/usr/share/q2vr/libq2gltrace.so; [ -e /var/lib/q2/gltrace_dlsym ] && GLT=/usr/share/q2vr/libq2gltrace_dlsym.so
+   case ":$LD_PRELOAD:" in *libq2gltrace*) ;; *) export LD_PRELOAD="$GLT${LD_PRELOAD:+:$LD_PRELOAD}";; esac
+ fi
+-exec "$(dirname "$0")/steamwebhelper.q2real" "$@" $A
++exec "$(dirname "$0")/steamwebhelper" "$@" $A
+ WRAP
+-  chmod 755 "$WH"; chown "$UIDN:$GIDN" "$WH"
+-  L "steamwebhelper wrapped"
++  chmod 755 "$WH.q2wrap"; chown "$UIDN:$GIDN" "$WH.q2wrap"
++  grep -q 'steamwebhelper.q2wrap "$@"' "$WH.sh" || sed -i 's|/steamwebhelper "$@"|/steamwebhelper.q2wrap "$@"|' "$WH.sh"
++  grep -q 'steamwebhelper.q2wrap "$@"' "$WH.sh" && L "steamwebhelper wrapped" || L "WARNING: steamwebhelper.sh has changed, Steam's menu runs without our settings"
+ fi
+ mkdir -p /usr/local/bin
+ cat > /usr/local/bin/q2-webhelper-gpu <<'GPUL'
+@@ -473,7 +493,7 @@
+ chmod 755 /usr/local/bin/q2steamns
+ ( /usr/local/bin/q2steamns runuser -u "$U" -- /tmp/q2steam-run.sh >/tmp/q2steam.out 2>&1 & )
+ if [ "$MODE" = gpu ] && [ ! -f /var/lib/q2/cefflags.ok9 ]; then
+-  ( for b in "$SD/steamrtarm64/steamwebhelper.q2real" $(find "$SD" -maxdepth 3 \( -name 'steamclient.so' -o -name 'chromehtml.so' -o -name 'steamui.so' -o -name 'webhelper*.so' \) 2>/dev/null); do
++  ( for b in "$SD/steamrtarm64/steamwebhelper" $(find "$SD" -maxdepth 3 \( -name 'steamclient.so' -o -name 'chromehtml.so' -o -name 'steamui.so' -o -name 'webhelper*.so' \) 2>/dev/null); do
+       L "cef switches in $(basename "$b"): $(grep -a -o -h -E -- '-cef-[a-z0-9-]{3,48}' "$b" 2>/dev/null | sort -u | tr '\n' ' ' | cut -c1-900)"
+       L "composer strings in $(basename "$b"): $(grep -a -o -h -i -E '[A-Za-z_ ]{0,30}(xcomposite|GLComposer|composer)[A-Za-z_ :%-]{0,40}' "$b" 2>/dev/null | sort -u | head -n 14 | tr '\n' '|' | cut -c1-900)"
+     done ) &
+@@ -510,7 +530,7 @@
+     cw=0; for w in $(DISPLAY=:0 xwininfo -root -tree 2>/dev/null | grep -E '1832x1920\+0\+0' | grep -o '0x[0-9a-f]*'); do
+       r=$(timeout 20 /usr/bin/q2grab $w 2>/dev/null | grep -o 'depth 24: [0-9]*' | grep -o '[0-9]*$'); [ -n "$r" ] && [ "$r" -ge 50 ] && cw=1; done
+     L "  gpu process on kgsl: $kg ; Steam GPU child window drawn: $cw"
+-    L "  webhelper CPU now: $(ps -eo pcpu,args --sort=-pcpu | grep -a 'steamwebhelper.q2rea[l]' | head -n 4 | awk '{t=$2; for(i=2;i<=NF;i++) if($i ~ /^--type=/) t=$i; printf "%s%% %s | ", $1, t}')"
++    L "  webhelper CPU now: $(ps -eo pcpu,args --sort=-pcpu | grep -a 'steamrtarm64/steamwebhelpe[r]' | head -n 4 | awk '{t=$2; for(i=2;i<=NF;i++) if($i ~ /^--type=/) t=$i; printf "%s%% %s | ", $1, t}')"
+     L "  composer crashes so far: $(dmesg | grep -c 'GL Composer Thr')"
+     [ $kg = 1 ] && gpuok=1
+     [ -n "$pct" ] && [ "$pct" -ge 30 ] && [ $gpuok = 1 ] && { ok="$V"; break; }

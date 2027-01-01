@@ -14,6 +14,8 @@ for d in usr/local/bin/busybox usr/bin/busybox-q2 usr/bin/q2busybox usr/lib/q2/b
 install -m 755 "$P"/base/files/{q2kmsg-udp,q2autovr,q2picture,q2ram,q2sleep,q2swap,q2lens,q2gpu,q2perf} "$P"/audio/q2audio "$P"/cam/q2camae "$P"/radios/q2radios "$P"/led/q2ledctl "$R/usr/bin/"
 # two helper loops took 12 % of a core together; they only look for new processes and Android containers
 sed -i 's/^  sleep 5$/  sleep 15/' "$R/usr/bin/q2vraffinity"; sed -i 's/^  sleep 2$/  sleep 10/' "$R/usr/bin/q2leptonlog"
+# the loop that waits for SteamVR to end searched all processes every second; now it looks at the one it knows
+sed -i 's/^  pgrep -u \$U -x vrserver >\/dev\/null || {/  [ "$(cat "\/proc\/${VSP:-0}\/comm" 2>\/dev\/null)" = vrserver ] || VSP=$(pgrep -o -u $U -x vrserver) || {/' "$R/usr/bin/q2vrtest"
 install -m 755 "$B/libq2vrdisplay.so" "$R/usr/share/q2vr/"    # with sharpening (q2picture)
 # SteamVR menus in medium quality. In the Steam menu the compositor needs 9.5 ms of GPU time per frame with 1 or 2 and 12.1 ms with 3, which drops every third frame at 72 Hz
 mkdir -p "$R/var/lib/q2"; [ -e "$R/var/lib/q2/overlayq" ] || echo 2 > "$R/var/lib/q2/overlayq"
@@ -75,6 +77,9 @@ if [ -f "$W/vrwebhelper" ]; then
   [ "$(head -c 4 "$W/vrwebhelper" | od -An -tx1 | tr -d ' ')" != 7f454c46 ] || mv -f "$W/vrwebhelper" "$W/vrwebhelper.q2real"
   install -m755 "$P/base/files/q2vrwebhelper" "$W/vrwebhelper"
 fi
+# SteamVR looks for its button layouts for older games (config/legacy_actions.json) and controller translations (input/remapping_*.json) in the folder it
+# is started from: without these links, games without their own SteamVR layout get no buttons at all
+for d in config input; do [ -e "$R/opt/steamvr/bin/linuxarm64/$d" ] || ln -s "../../resources/$d" "$R/opt/steamvr/bin/linuxarm64/$d"; done
 # starting Steam ends leftover gamescope screens: only its own, not the menu's
 sed -i 's|pgrep -u "$U" -x gamescope-wl|pgrep -u "$U" -f "^/tmp/q2gamescope-vr "|' "$R/usr/bin/q2steam"
 for l in bin lib sbin; do [ -L "$R/$l" ] || { echo "/$l is no longer a link to /usr: this disk would not start"; exit 1; }; done

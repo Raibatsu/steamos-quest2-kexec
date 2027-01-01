@@ -1,6 +1,6 @@
 --- a/q2vrdisplay.c
 +++ b/q2vrdisplay.c
-@@ -144,6 +144,7 @@
+@@ -144,11 +144,12 @@
  struct swapchain;
  struct dev {
  	void *key; VkDevice dev; VkPhysicalDevice pd; struct inst *in; PFN_vkGetDeviceProcAddr gdpa;
@@ -8,6 +8,12 @@
  	PFN_vkSetDeviceLoaderData setLoaderData;
  	qmutex qlock; VkQueue queue;
  	VkPhysicalDeviceMemoryProperties memprops;
+ #define F(n) PFN_vk##n n;
+-	F(DestroyDevice) F(GetDeviceQueue) F(GetDeviceQueue2) F(QueueSubmit) F(QueueSubmit2) F(QueueSubmit2KHR) F(QueueWaitIdle)
++	F(DestroyDevice) F(GetDeviceQueue) F(GetDeviceQueue2) F(QueueSubmit) F(QueueSubmit2) F(QueueSubmit2KHR) F(QueueWaitIdle) F(GetQueryPoolResults)
+ 	F(QueueBindSparse) F(QueuePresentKHR) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR)
+ 	F(AcquireNextImageKHR) F(AcquireNextImage2KHR) F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(GetImageSubresourceLayout)
+ 	F(AllocateMemory) F(FreeMemory) F(BindImageMemory) F(CreateBuffer) F(DestroyBuffer) F(GetBufferMemoryRequirements)
 @@ -810,7 +811,15 @@
  }
  static void tw_pose_l(struct swapchain *c, uint32_t i, int kk);
@@ -25,7 +31,29 @@
  static void tw_pose_l(struct swapchain *c, uint32_t i, int kk)
  {
  	static int on = -1, tofs, gpu_ns, scan_ns; static uint64_t n, miss, nopose; static double asum, amax; static uint64_t tlog;
-@@ -1698,12 +1707,31 @@
+@@ -1597,6 +1606,21 @@
+ { struct dev *d = dev_of(q); note_waits2(n, s); bsem_before2(n, s); struct qlk_e *L = qlk(q, "app submit2"); VkResult r = d->QueueSubmit2KHR(q, n, s, f); qulk(L); if (!r) bsem_after2(n, s); return r; }
+ // desk-190: wait for the queue to drain WITHOUT holding its lock (an empty submit with a fence, then wait on the fence),
+ // so other threads can keep submitting - including the work this wait may depend on.
++// Mesa waits for query results by reading the clock and the result over and over.  SteamVR's compositor waits for its
++// timestamps like that in every frame: half of a core, only for waiting.  Ask without waiting and sleep in between.
++// Same time limit as Mesa (5 s, then VK_TIMEOUT).  Off: Q2VR_QUERYSLEEP=0
++static VKAPI_ATTR VkResult VKAPI_CALL q_GetQueryPoolResults(VkDevice dv, VkQueryPool p, uint32_t first, uint32_t n, size_t sz, void *out, VkDeviceSize stride, VkQueryResultFlags fl)
++{
++	struct dev *d = dev_of(dv); static int on = -1; if (on < 0) on = envi("Q2VR_QUERYSLEEP", 1);
++	if (!on || !(fl & VK_QUERY_RESULT_WAIT_BIT) || (fl & VK_QUERY_RESULT_PARTIAL_BIT)) return d->GetQueryPoolResults(dv, p, first, n, sz, out, stride, fl);
++	uint64_t t0 = now_ns();
++	for (;;) {
++		VkResult r = d->GetQueryPoolResults(dv, p, first, n, sz, out, stride, fl & ~(VkQueryResultFlags)VK_QUERY_RESULT_WAIT_BIT);
++		if (r != VK_NOT_READY) return r;
++		if (now_ns() - t0 > 5000000000ull) return VK_TIMEOUT;
++		sleep_ns(50000);
++	}
++}
+ static VKAPI_ATTR VkResult VKAPI_CALL q_QueueWaitIdle(VkQueue q)
+ {
+ 	struct dev *d = dev_of(q); VkFence f = 0;
+@@ -1698,12 +1722,31 @@
  	do r = acq_retry(d->AcquireNextImage2KHR(dv, ai, i), ai->timeout, t0, &n); while (r == VK_NOT_READY && ai->timeout);
  	return r;
  }
@@ -58,7 +86,7 @@
  	{   uint64_t t = now_ns();
  		if (g_pi_last) { uint64_t r = (t - g_pi_last + g_panel_P / 2) / g_panel_P; g_pi_hist[r > 5 ? 5 : r]++; }
  		g_pi_last = t; if (g_tick_ns && t > g_tick_ns) { g_phase_sum += t - g_tick_ns; g_phase_n++; } }
-@@ -1880,9 +1908,98 @@
+@@ -1880,9 +1923,98 @@
  	     g_map[0], g_mapsz[0] / 1e6, g_map[1], g_mapsz[1] / 1e6, g_map[2], g_mapsz[2] / 1e6);
  	g_rbt0 = t; g_cp = 0; g_cpbytes = 0; for (int i = 0; i < 8; i++) { g_map[i] = 0; g_mapsz[i] = 0; }
  }
@@ -157,7 +185,7 @@
  	if (rb_on()) {
  		pthread_mutex_lock(&g_mtl);
  		unsigned n = g_mtn < MAXMT ? g_mtn : MAXMT; int ty = 7; uint64_t size = 0;
-@@ -1987,6 +2104,7 @@
+@@ -1987,6 +2119,7 @@
  	struct dev *d = dev_of(dv);
  	VkMemoryAllocateInfo fmc;
  	if (g_fm_idx != 0xffffffffu && ai->memoryTypeIndex == g_fm_idx) { fmc = *ai; fmc.memoryTypeIndex = g_fm_base; ai = &fmc; }   // facetmem: the extra type is the coherent type underneath
@@ -165,7 +193,137 @@
  	VkResult r = d->AllocateMemory(dv, ai, a, m);
  	if (!r) rb_note_alloc(d, *m, ai);   // desk-296
  	if (xt_on()) {
-@@ -2950,7 +3068,9 @@
+@@ -2264,10 +2397,11 @@
+ // segfaulted).  Now 4096 slots, loops only up to the highest slot in use, entries of a destroyed device are dropped,
+ // failures are returned as errors (never a silently unshared semaphore), and the live count is logged every 10 s.
+ #define MAXSEM 4096
+-struct ssem { struct dev *d; VkSemaphore sem; volatile uint64_t *ctr; int fd; volatile uint64_t wval, wtime; };
++struct ssem { struct dev *d; VkSemaphore sem; volatile uint64_t *ctr; int fd; volatile uint64_t wval, wtime;
++	volatile uint64_t sval, lval; };   // sval: highest value our own submits will signal; lval: value both sides had at the last sync
+ static struct ssem ssems[MAXSEM];
+ static int g_semhi;   // slots [0, g_semhi) may be in use
+-static unsigned long g_sem_new, g_sem_imp, g_sem_del, g_sem_fail;
++static unsigned long g_sem_new, g_sem_imp, g_sem_del, g_sem_fail, g_sem_unseen;
+ static qmutex g_semlock;
+ static int g_semthr;
+ static uint64_t sem_local(struct ssem *e)
+@@ -2281,17 +2415,19 @@
+ {
+ 	uint64_t l = sem_local(e), sh = __atomic_load_n(e->ctr, __ATOMIC_ACQUIRE);
+ 	while (l > sh) { if (__atomic_compare_exchange_n(e->ctr, &sh, l, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break; }
++	if (sh < l) sh = l;
+ 	if (sh > l) {
+ 		VkSemaphoreSignalInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, 0, e->sem, sh };
+ 		PFN_vkSignalSemaphore f = e->d->SignalSemaphore ? e->d->SignalSemaphore : e->d->SignalSemaphoreKHR;
+-		if (f) f(e->d->dev, &si);
++		if (f && f(e->d->dev, &si) == VK_SUCCESS) l = sh;
+ 	}
++	e->lval = l;
+ }
+ static void ssem_free(struct ssem *e)   // g_semlock held
+ {
+ 	if (!e || !e->ctr) return;
+ 	munmap((void *)e->ctr, 4096); if (e->fd >= 0) close(e->fd);
+-	e->ctr = 0; e->sem = 0; e->d = 0; e->fd = -1; e->wval = 0; e->wtime = 0; g_sem_del++;
++	e->ctr = 0; e->sem = 0; e->d = 0; e->fd = -1; e->wval = 0; e->wtime = 0; e->sval = 0; e->lval = 0; g_sem_del++;
+ 	while (g_semhi > 0 && !ssems[g_semhi - 1].ctr) g_semhi--;
+ }
+ static void *sem_thread(void *arg)
+@@ -2302,10 +2438,19 @@
+ 	// deadline was often seen ~2 ms late and shown a refresh later (Open Brush: 40-50 % mis-presented)
+ 	long iv = envi("Q2VR_SEMPOLL_US", 250); if (iv < 50) iv = 50; if (iv > 5000) iv = 5000;
+ 	int report = (int)(10000000 / iv);   // ~10 s
++	int semlazy = envi("Q2VR_SEMLAZY", 1), full = 0; unsigned long lu = 0;
+ 	for (;;) {
++		if (--full < 0) full = (int)(4000 / iv);
+ 		pthread_mutex_lock(&g_semlock);
+ 		int live = 0;
+-		for (int i = 0; i < g_semhi; i++) if (ssems[i].ctr && ssems[i].d && ssems[i].d->key) { sem_sync(&ssems[i]); live++; }
++		for (int i = 0; i < g_semhi; i++) if (ssems[i].ctr && ssems[i].d && ssems[i].d->key) {
++			// Ask the kernel only when something can have changed: the other side moved the shared counter, or one of our
++			// own submits has yet to signal.  Every 4 ms all of them are read anyway (signals the submit hooks did not see).
++			struct ssem *e = &ssems[i]; uint64_t was = e->lval;
++			int due = __atomic_load_n(e->ctr, __ATOMIC_ACQUIRE) != was || e->sval > was;
++			if (due || !semlazy || full <= 0) { sem_sync(e); if (!due && e->lval != was) g_sem_unseen++; }
++			live++;
++		}
+ 		unsigned long n = g_sem_new, im = g_sem_imp, de = g_sem_del, fa = g_sem_fail;
+ 		pthread_mutex_unlock(&g_semlock);
+ 		if (++tick >= report) {   // ~10 s
+@@ -2313,6 +2458,7 @@
+ 			if (n != ln || im != li || de != ld || fa != lf)
+ 				qlog("shared semaphores: %d live (slots up to %d of %d); total %lu created, %lu imported, %lu released, %lu failed", live, g_semhi, MAXSEM, n, im, de, fa);
+ 			ln = n; li = im; ld = de; lf = fa;
++			if (g_sem_unseen != lu) { static int said; if (said++ < 20) qlog("shared semaphores: %lu changes found only by the 4 ms check", g_sem_unseen); lu = g_sem_unseen; }
+ 			{ int late = 0; uint64_t tn = now_ns(); pthread_mutex_lock(&g_semlock);
+ 			  for (int i = 0; i < g_semhi; i++) if (ssems[i].ctr && ssems[i].wval > __atomic_load_n(ssems[i].ctr, __ATOMIC_ACQUIRE) && tn - ssems[i].wtime > 2000000000ull) late++;
+ 			  pthread_mutex_unlock(&g_semlock);
+@@ -2330,6 +2476,7 @@
+ 	struct ssem *e = ssem_find(sem);
+ 	if (e && v > e->wval) { e->wval = v; e->wtime = now_ns(); }
+ }
++static void note_signal(VkSemaphore sem, uint64_t v) { struct ssem *e = ssem_find(sem); if (e && v > e->sval) e->sval = v; }
+ static void note_waits1(uint32_t n, const VkSubmitInfo *s)
+ {
+ 	if (!g_semthr) return;
+@@ -2338,6 +2485,7 @@
+ 		const VkTimelineSemaphoreSubmitInfo *tl = 0;
+ 		for (const VkBaseInStructure *p = s[i].pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO) tl = (const void *)p;
+ 		if (tl && tl->pWaitSemaphoreValues) for (uint32_t k = 0; k < s[i].waitSemaphoreCount && k < tl->waitSemaphoreValueCount; k++) note_wait(s[i].pWaitSemaphores[k], tl->pWaitSemaphoreValues[k]);
++		if (tl && tl->pSignalSemaphoreValues) for (uint32_t k = 0; k < s[i].signalSemaphoreCount && k < tl->signalSemaphoreValueCount; k++) note_signal(s[i].pSignalSemaphores[k], tl->pSignalSemaphoreValues[k]);
+ 	}
+ 	pthread_mutex_unlock(&g_semlock);
+ }
+@@ -2346,6 +2494,7 @@
+ 	if (!g_semthr) return;
+ 	pthread_mutex_lock(&g_semlock);
+ 	for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < s[i].waitSemaphoreInfoCount; k++) note_wait(s[i].pWaitSemaphoreInfos[k].semaphore, s[i].pWaitSemaphoreInfos[k].value);
++	for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < s[i].signalSemaphoreInfoCount; k++) note_signal(s[i].pSignalSemaphoreInfos[k].semaphore, s[i].pSignalSemaphoreInfos[k].value);
+ 	pthread_mutex_unlock(&g_semlock);
+ }
+ // stall report: shared semaphores whose last waited value is still ahead of the shared counter
+@@ -2374,7 +2523,7 @@
+ {
+ 	struct ssem *e = 0;
+ 	for (int i = 0; i < MAXSEM; i++) if (!ssems[i].ctr) { e = &ssems[i]; if (i >= g_semhi) g_semhi = i + 1; break; }
+-	if (e) { e->d = d; e->sem = sem; e->ctr = ctr; e->fd = fd; e->wval = 0; e->wtime = 0; }
++	if (e) { e->d = d; e->sem = sem; e->ctr = ctr; e->fd = fd; e->wval = 0; e->wtime = 0; e->sval = 0; e->lval = 0; }
+ 	else { g_sem_fail++; qlog("too many shared semaphores (%d in use) - refusing", MAXSEM); }
+ 	return e;
+ }
+@@ -2528,9 +2677,14 @@
+ 	if (g_bnew == 1) qlog("binary shared semaphores on (Q2VR_BINSEM): OPAQUE_FD export emulated inside this process");
+ 	return VK_SUCCESS;
+ }
++// Quest 2 on the msm DRM driver: the GPU driver shares OPAQUE_FD semaphores itself (DRM syncobjs), between processes and
++// driver versions.  The emulation above was for KGSL and only works between programs that load this layer: a VR game does
++// not, could not import the compositor's semaphores (error -13) and never got a picture.  Q2VR_SEMNATIVE=0: emulation.
++static int sem_native(void) { static int on = -1; if (on < 0) on = envi("Q2VR_SEMNATIVE", 1); return on; }
+ static VKAPI_ATTR VkResult VKAPI_CALL q_CreateSemaphore(VkDevice dv, const VkSemaphoreCreateInfo *ci, const VkAllocationCallbacks *a, VkSemaphore *out)
+ {
+ 	struct dev *d = dev_of(dv);
++	if (sem_native()) return d->CreateSemaphore(dv, ci, a, out);
+ 	const VkBaseInStructure *p = ci->pNext; int exp = 0, timeline = 0; uint64_t init = 0;
+ 	for (; p; p = p->pNext) {
+ 		if (p->sType == VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO && (((const VkExportSemaphoreCreateInfo *)p)->handleTypes & VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT)) exp = 1;
+@@ -2596,7 +2750,7 @@
+ static VKAPI_ATTR VkResult VKAPI_CALL q_ImportSemaphoreFdKHR(VkDevice dv, const VkImportSemaphoreFdInfoKHR *ii)
+ {
+ 	struct dev *d = dev_of(dv);
+-	if (ii->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT) {
++	if (ii->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT && !sem_native()) {
+ 		char path[64], target[128]; snprintf(path, sizeof path, "/proc/self/fd/%d", ii->fd);
+ 		long n = readlink(path, target, sizeof target - 1);
+ 		if (n > 0) { target[n] = 0; }
+@@ -2707,6 +2861,7 @@
+ 	// "exportable + importable" (no VkSemaphoreTypeCreateInfo in the chain means binary).  For now binary queries keep
+ 	// the old answer (Q2VR_SEM_BINARY_ADV, default 1) because SteamVR's clients got this far with it; the log says which
+ 	// kind of query each process makes, and creating a binary exportable semaphore now fails loudly instead of silently.
++	if (sem_native()) return;   // the driver's own answer is right
+ 	int tl = 0;
+ 	for (const VkBaseInStructure *q = i->pNext; q; q = q->pNext)
+ 		if (q->sType == VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO && ((const VkSemaphoreTypeCreateInfo *)q)->semaphoreType == VK_SEMAPHORE_TYPE_TIMELINE) tl = 1;
+@@ -2950,7 +3105,9 @@
  	VkDeviceCreateInfo c2 = *ci; c2.pQueueCreateInfos = qci; c2.queueCreateInfoCount = m;
  	// GPU-direct frames need VK_EXT_external_memory_host (+ external_memory); zero-copy into the display's buffers needs
  	// VK_KHR_external_memory_fd + VK_EXT_external_memory_dma_buf.  Add what the GPU has and the app did not enable.
@@ -176,7 +334,7 @@
  	if (ci->enabledExtensionCount < 64) {
  		uint32_t ne = 0; in->EnumerateDeviceExtensionProperties(pd, 0, &ne, 0);
  		VkExtensionProperties *ep = ne ? calloc(ne, sizeof *ep) : 0;
-@@ -2984,10 +3104,27 @@
+@@ -2984,10 +3141,27 @@
  			c2.enabledExtensionCount = k; fencefd = 1;
  		}
  	}
@@ -205,7 +363,16 @@
  		r = create(pd, &c2, a, out);
  	}
  	if (r) { qlog("vkCreateDevice failed below the layer: %d", (int)r); return r; }
-@@ -3022,6 +3159,7 @@
+@@ -3001,7 +3175,7 @@
+ 	memcpy(d->realq, real, sizeof d->realq);
+ 	pthread_mutex_init(&d->qlock, 0); pthread_mutex_init(&d->evlock, 0);
+ #define F(n) d->n = (PFN_vk##n)gdpa(*out, "vk" #n);
+-	F(DestroyDevice) F(GetDeviceQueue) F(GetDeviceQueue2) F(QueueSubmit) F(QueueSubmit2) F(QueueSubmit2KHR) F(QueueWaitIdle)
++	F(DestroyDevice) F(GetDeviceQueue) F(GetDeviceQueue2) F(QueueSubmit) F(QueueSubmit2) F(QueueSubmit2KHR) F(QueueWaitIdle) F(GetQueryPoolResults)
+ 	F(QueueBindSparse) F(QueuePresentKHR) F(CreateSwapchainKHR) F(DestroySwapchainKHR) F(GetSwapchainImagesKHR)
+ 	F(AcquireNextImageKHR) F(AcquireNextImage2KHR) F(CreateImage) F(DestroyImage) F(GetImageMemoryRequirements) F(GetImageSubresourceLayout)
+ 	F(AllocateMemory) F(FreeMemory) F(BindImageMemory) F(CreateBuffer) F(DestroyBuffer) F(GetBufferMemoryRequirements)
+@@ -3022,6 +3196,7 @@
  	F(UpdateDescriptorSetWithTemplateKHR) F(CmdDraw) F(CmdDrawIndexed) F(CmdDrawIndirect) F(CmdDrawIndexedIndirect)
  #undef F
  	in->GetPhysicalDeviceMemoryProperties(pd, &d->memprops);
@@ -213,7 +380,16 @@
  	d->cpufence = fencefd && d->ImportFenceFdKHR && envi("Q2VR_CPUFENCE", 1);
  	qlog("vsync / acquire fences: %s", d->cpufence ? "signalled from the CPU (sync_fd import)" : "queue submits");
  	d->hostimp = hostimp;
-@@ -3080,7 +3218,7 @@
+@@ -3070,7 +3245,7 @@
+ struct fn { const char *name; void *fn; };
+ #define E(n) { "vk" #n, (void *)q_##n },
+ static const struct fn device_fns[] = {
+-	E(GetDeviceQueue) E(GetDeviceQueue2) E(QueueSubmit) E(QueueSubmit2) E(QueueSubmit2KHR) E(QueueWaitIdle) E(QueueBindSparse)
++	E(GetDeviceQueue) E(GetDeviceQueue2) E(QueueSubmit) E(QueueSubmit2) E(QueueSubmit2KHR) E(QueueWaitIdle) E(GetQueryPoolResults) E(QueueBindSparse)
+ 	E(CreateSwapchainKHR) E(DestroySwapchainKHR) E(GetSwapchainImagesKHR) E(AcquireNextImageKHR) E(AcquireNextImage2KHR)
+ 	E(QueuePresentKHR) E(DisplayPowerControlEXT) E(RegisterDeviceEventEXT) E(RegisterDisplayEventEXT) E(GetSwapchainCounterEXT)
+ 	E(DestroyDevice) E(CreateCommandPool) E(CreateImage) E(CreateBuffer) E(CmdPipelineBarrier) E(CmdPipelineBarrier2)
+@@ -3080,7 +3255,7 @@
  	E(WaitForPresentKHR) E(GetSwapchainStatusKHR) E(GetRefreshCycleDurationGOOGLE) E(GetPastPresentationTimingGOOGLE)
  	E(ReleaseSwapchainImagesEXT) E(WaitForFences) E(DestroyFence)
  E(GetBufferMemoryRequirements) E(GetBufferMemoryRequirements2) E(GetBufferMemoryRequirements2KHR) E(GetImageMemoryRequirements) E(GetImageMemoryRequirements2) E(GetImageMemoryRequirements2KHR)

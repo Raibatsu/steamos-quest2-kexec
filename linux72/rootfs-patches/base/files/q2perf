@@ -13,7 +13,7 @@ while :; do
   if [ "$(cat /tmp/q2vr/state 2>/dev/null)" = running ]; then
     [ -n "$PAUSED" ] || echo "flat desktop paused"
     pkill -STOP -x q2blit; PAUSED=1
-    P=$(pgrep -o -x vrcompositor); G=$(sed -n 's/^0:://p' "/proc/$P/cgroup" 2>/dev/null); G=${G##*/}
+    [ "$(cat "/proc/${P:-0}/comm" 2>/dev/null)" = vrcompositor ] || P=$(pgrep -o -x vrcompositor); G=$(sed -n 's/^0:://p' "/proc/$P/cgroup" 2>/dev/null); G=${G##*/}
     case "$G" in "$DONE"|"") ;; session-*.scope) systemctl set-property --runtime "$G" MemoryLow=0 MemorySwapMax=infinity CPUWeight=500 && { DONE=$G; echo "SteamVR first: $G"; } ;; esac
   else resume; fi
   sleep 3 & wait $!
