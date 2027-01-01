@@ -612,6 +612,10 @@ Whole headset in Steam's menu at 72 Hz, USB input plus battery current; the test
 ## "Desktop" and streaming from a PC (2027-01-01)
 
 - **"Desktop" in Steam's list of programs did nothing:** `WAYLAND_DISPLAY` was set but empty, KWin then looks for a Wayland screen and ends at once. Its wrapper in q2steam now removes the empty variable; KWin runs on the GPU.
+- **Streaming with Steam's VR link stopped after 15 s** ("Timed out getting information from the server" on the headset; on the PC, `vrserver.txt` repeats "Re-requesting static props: ... chaperone: 0"): our headset had no play area, and the PC does not start
+  without one. `q2bright` now gives it one of 2 x 2 m with the floor at 0 (`Prop_DriverProvidedChaperoneJson_String`, `Prop_CurrentUniverseId_Uint64`). No "seated" entry: it would shift seated games. Heights before and after: 1.65 m.
+- **The PC went down to 10 pictures per second in the middle of a stream** ("entering standby" in its `vrserver.txt`, "AppSlow"): SteamVR knew nothing about the headset being worn, so sitting still for a few seconds counted as not in use.
+  `q2bright` now adds `/proximity` to the headset, always on (when it is taken off, q2sleep puts the whole headset to sleep). Activity level on the headset: 0 (idle) before, 1 (in use) after.
 - **No stream picture for the first seconds: a bug in Linux' decoder driver** (venus). Steam Link restarts the decoder's input after it got the picture size and before it starts the output. The driver then went to the state for a size change
   in the middle of a stream, in which starting the output does nothing: "Broken pipe" and no picture until Steam Link gave up and began again. Fixed in `drivers/q2video/venus.patch` (`vdec_start_output`). The same order of calls in a test
   program: 0 pictures before, 108 of 108 after. Still open: how much of the delay (73 to 97 ms, `vrlink_aftm_*.csv` on the PC) came from it. To see more: `echo 3 > /sys/class/video4linux/video2/dev_debug`, dynamic debug for `venus_core`.
