@@ -1,0 +1,121 @@
+--- a/usr/bin/q2kms
++++ b/usr/bin/q2kms
+@@ -721,6 +721,20 @@
+         m_ = con['modes'][idx]
+         P('kmsd: refresh rate %d Hz (mode %s, vtotal %d) in %.0f ms' % (hz, m_['name'], m_['vtotal'], 1000 * (time.time() - t0))); save()
+         return 'OK %d' % hz
++    # Sleep: "PANEL 0|1" on the same socket switches the whole display pipeline and the panel's power off and on.  The VR display
++    # stays connected; the newest frame it sends meanwhile is shown right after the panel is back.
++    asleep = False; held = None
++    def set_panel(on):
++        nonlocal asleep
++        if 'ACTIVE' not in crtc_props: return 'ERR no ACTIVE property'
++        if on != asleep: return 'OK panel already %s' % ('on' if on else 'off')
++        t0 = time.time()
++        try: atomic(fd, {crtc: [(crtc_props['ACTIVE'][0], int(on))]}, 0x0400)   # ALLOW_MODESET, blocking
++        except OSError as e: return 'ERR commit: %s' % e
++        asleep = not on
++        r_ = 'panel %s in %.0f ms' % ('on' if on else 'off', 1000 * (time.time() - t0)); P('kmsd: ' + r_); save()
++        return 'OK ' + r_
++    def ctl_do(what, n): return set_panel(n == 1) if what == b'PANEL' else set_hz(n)
+     save()
+     vcl = None; vbuf = b''; pending = None; queued = None; onscreen = None
+     vr = None   # dict(pair, w, h, fbs, first)
+@@ -735,11 +749,11 @@
+         atomic(fd, req, flags)
+         vr['first'] = False
+     def vr_end(why):
+-        nonlocal vcl, pending, queued, onscreen, vbuf, vr
++        nonlocal vcl, pending, queued, onscreen, vbuf, vr, held
+         if vcl:
+             try: vcl.close()
+             except Exception: pass
+-        vcl = None; vbuf = b''; queued = None
++        vcl = None; vbuf = b''; queued = held = None
+         if pending is not None:   # let the last flip land before switching back
+             r_, _, _ = select.select([fd], [], [], 0.1)
+             if r_:
+@@ -801,13 +815,13 @@
+                 c, _ = csrv.accept(); c.settimeout(1.0)
+                 try:
+                     t = c.recv(64).split()
+-                    if len(t) == 2 and t[0] == b'HZ' and t[1].isdigit():
++                    if len(t) == 2 and t[0] in (b'HZ', b'PANEL') and t[1].isdigit():
+                         if hz_req:
+                             try: hz_req[0].sendall(b'ERR replaced\n'); hz_req[0].close()
+                             except OSError: pass
+-                        hz_req = (c, int(t[1]))
++                        hz_req = (c, t[0], int(t[1]))
+                     else:
+-                        c.sendall(b'ERR usage: HZ n\n'); c.close()
++                        c.sendall(b'ERR usage: HZ n | PANEL 0|1\n'); c.close()
+                 except (OSError, socket.timeout):
+                     c.close()
+             if srv in rd:
+@@ -825,8 +839,8 @@
+                         sec, usec = struct.unpack_from('<II', ev, o + 16)
+                         onscreen = pending; pending = None; nflip += 1
+                         if hz_req:   # desk-382: with VR flipping back to back there is no idle moment - switch between two flips
+-                            c_, hz_ = hz_req; hz_req = None
+-                            r_ = set_hz(hz_)
++                            c_, what_, hz_ = hz_req; hz_req = None
++                            r_ = ctl_do(what_, hz_)
+                             try: c_.sendall((r_ + chr(10)).encode()); c_.close()
+                             except OSError: pass
+                         if vcl:
+@@ -834,7 +848,8 @@
+                             except OSError: vr_end('layer gone')
+                         if queued is not None and vcl:
+                             k = queued; queued = None
+-                            if not flip(k) and vcl:
++                            if asleep: held = k
++                            elif not flip(k) and vcl:
+                                 try: vcl.sendall(('S %d\n' % k).encode())
+                                 except OSError: pass
+                     o += max(el, 8)
+@@ -848,7 +863,12 @@
+                         t = line.split()
+                         if len(t) == 2 and t[0] == b'F' and t[1].isdigit() and int(t[1]) < VRN:
+                             k = int(t[1])
+-                            if pending is None:
++                            if asleep:   # keep the newest frame for the moment the panel is back
++                                if held is not None and held != k:
++                                    try: vcl.sendall(('S %d\n' % held).encode())
++                                    except OSError: pass
++                                held = k
++                            elif pending is None:
+                                 if not flip(k):
+                                     try: vcl.sendall(('S %d\n' % k).encode())
+                                     except OSError: pass
+@@ -859,10 +879,15 @@
+                                     except OSError: pass
+                                 queued = k
+             if hz_req and pending is None:
+-                c, hz = hz_req; hz_req = None
+-                r_ = set_hz(hz)
++                c, what_, hz = hz_req; hz_req = None
++                r_ = ctl_do(what_, hz)
+                 try: c.sendall((r_ + '\n').encode()); c.close()
+                 except OSError: pass
++            if held is not None and not asleep and pending is None:
++                k = held; held = None
++                if vcl and not flip(k):
++                    try: vcl.sendall(('S %d\n' % k).encode())
++                    except OSError: pass
+             if vcl and time.time() - tstat > 60:
+                 P('kmsd: VR flips %d in %.0f s (%.1f/s), %d replaced while waiting' % (nflip, time.time() - tstat, nflip / (time.time() - tstat), nskip))
+                 save(); nflip = 0; nskip = 0; tstat = time.time()
+@@ -873,11 +898,11 @@
+             P('kmsd: loop: %s' % traceback.format_exc()[-600:]); save(); time.sleep(0.5)
+ 
+ def main():
+-    if len(sys.argv) > 2 and sys.argv[1] == 'hz':   # desk-382: q2kms hz 72|90 - ask q2kmsd for that refresh rate
++    if len(sys.argv) > 2 and sys.argv[1] in ('hz', 'panel'):   # desk-382: q2kms hz 72|90 - ask q2kmsd for that refresh rate
+         import socket
+         c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.settimeout(5.0)
+         try:
+-            c.connect('/run/q2kms-ctl.sock'); c.sendall(('HZ %d\n' % int(sys.argv[2])).encode())
++            c.connect('/run/q2kms-ctl.sock'); c.sendall(('%s %d\n' % (sys.argv[1].upper(), int(sys.argv[2]))).encode())
+             r = c.recv(128).decode().strip()
+         except (OSError, ValueError) as e:
+             r = 'ERR %s' % e

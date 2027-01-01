@@ -67,7 +67,8 @@ go() {
   echo "$OUT"
   for s in $S; do start $s; done
   start zygote; start zygote_secondary 2>/dev/null
-  case "$OUT" in
+  case "$OUT$(dmesg | grep quest_kexec | tail -n 3 | grep 'PHASE 08')" in
+    *"freeze_processes returned -16"*) say "STOPPED: Quest OS could not be paused (something kept waking it up). Restart the headset and try again." ;;
     *"failed: -16"*) say "STOPPED: Quest OS is using the memory that Linux needs. Restart the headset, get root, and start SteamOS first thing." ;;
     *) say "STOPPED: Linux could not be started (see above)" ;;
   esac

@@ -270,6 +270,8 @@ start allocator "$VENLP" /vendor/bin/hw/vendor.qti.hardware.display.allocator-se
 CALD=$R/data/vendor/misc/sensors/controllercal; MCAL=/var/lib/q2/metacal; mkdir -p $MCAL
 n=0; for f in $MCAL/*; do [ -f "$f" ] || continue; cp "$f" $CALD/ && chmod 666 $CALD/$(basename "$f") && n=$((n+1)); done
 log "controller calibration files restored: $n ($(ls $MCAL 2>/dev/null | tr '\n' ' '))"
+# the proximity sensor (headset on or off, for q2sleep): the driver asks for its calibration as firmware files when the sensors service opens it
+for f in CAL_VERSION CANC THDL THDH; do cp "$R/mnt/vendor/persist/PROX_PS_$f" /usr/lib/firmware/ 2>/dev/null || log "  no proximity calibration PROX_PS_$f"; done
 start sensors "$VENLP" /odm/bin/hw/vendor.oculus.hardware.sensors@1.0-service
 waitfor sensors 50 "paired devices|Syncboss is ready|ready" ; r=$?
 [ $r = 2 ] && abort "watchdog"
@@ -395,6 +397,9 @@ while [ $(( $(nows) - T0 )) -lt $LIMIT ]; do
         printf 'left %s\nright %s\n' "$NL" "$NR_" > $CTLDB.tmp && mv $CTLDB.tmp $CTLDB; log "  (saved to $CTLDB)"; fi
     fi
   fi
+  # newer tracker: a process of its own hands it the controllers.  q2sleep ends it before the tracker sleeps; after waking up (3 s later) it starts again
+  if [ -n "$CTLSAVED" ] && ! alive hands && [ ! -e /run/q2sleep.asleep ] && [ $(( $(date +%s) - $(stat -c %Y /run/q2sleep.state 2>/dev/null || echo 0) )) -ge 3 ] &&
+     grep -q "controller tracking service: found" $O/standins.log 2>/dev/null; then start hands "$SYSLP" /q2/q2islandhost hands "$NL" "$NR_"; fi
   # desk-251h: a hand still missing from Meta's controller memory 8 s after the announcement -> announce it again
   # (desk-251g: only the right controller was taken; the left never appeared).  Up to 4 times, 8 s apart.
   if [ -n "$CTLT" ] && [ $AGAIN -lt 4 ] && [ $(nows) -ge $(( CTLT + 8 + AGAIN * 8 )) ]; then

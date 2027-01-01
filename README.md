@@ -74,12 +74,12 @@ Status: 2026-12-31, tested on one headset. Steam's menu works in VR and the firs
 | Head and controller tracking | ✅ Position and rotation, by Meta's own tracker, which runs from the headset's own system partitions |
 | Lens distance | ✅ The eye distance follows the lenses (58, 63 or 68 mm). Teach it once: put the lenses at position 1 and run `q2lens set 1` in `./quest2.sh shell`, then the same for 2 and 3. The lens correction for a new position starts with the next SteamVR start |
 | Speakers | ✅ Working |
-| Volume and power buttons | 🔄 The volume buttons are set to change the volume, not yet confirmed by ear. Holding power for 3 seconds shuts down |
+| Volume and power buttons | 🔄 The volume buttons are set to change the volume, not yet confirmed by ear. Power: a short press is sleep or wake up, holding it for 3 seconds shuts down |
 | Wi-Fi | ✅ Reconnects by itself after a restart |
 | Bluetooth | ✅ Starts; pairing is untested |
 | Charging and battery level | ✅ Charging works; the battery percentage is inaccurate |
 | Memory | 4.3 GB of the headset's 6 GB, plus a swap file |
-| Sleep | ❌ |
+| Sleep | ✅ The headset sleeps one minute after you take it off (`q2sleep after <seconds>`, 0 = never) and wakes up when you put it on. Steam, SteamVR and games are paused where they are, downloads too. It uses about 1.3 W instead of 8 W. Head and controller tracking continue after waking up. Not yet tested with a game |
 | Microphone | ✅ Working, without echo cancelling |
 
 ## How it works
@@ -181,7 +181,7 @@ The kernel source is in `src/linux` and its build folder is `build/linux`. The s
 | [`BOOT_NEXT_TIME.md`](BOOT_NEXT_TIME.md) | Booting by hand, step by step |
 | [`DEVLOG.md`](DEVLOG.md) | The full history, including what failed |
 
-**Good places to help:** testing games, performance and sleep.
+**Good places to help:** testing games and performance.
 
 <details>
 <summary><b>Technical background: why kexec was hard on this headset</b></summary>

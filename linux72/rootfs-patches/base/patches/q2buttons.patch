@@ -5,7 +5,7 @@
          if line.startswith('H: Handlers=') and name:
              for h in line.split('=', 1)[1].split():
 -                if h.startswith('event') and (name in ('qpnp_pon', 'gpio-keys') or 'pon' in name): out['/dev/input/' + h] = name
-+                if h.startswith('event') and (name in ("qpnp_pon", "gpio-keys", "pm8941_pwrkey", "pm8941_resin") or "pon" in name): out['/dev/input/' + h] = name
++                if h.startswith('event') and name in ("gpio-keys", "pm8941_resin"): out['/dev/input/' + h] = name
      return out
  
  try: pw = pwd.getpwnam('steamos'); UID = pw.pw_uid; HOME = pw.pw_dir
@@ -99,7 +99,7 @@
  stock = None
  if os.path.exists(STOCK) and not os.path.exists('/var/lib/q2/ownpower'):
 -    pon = [p for p, n in devices().items() if n == 'qpnp_pon' or 'pon' in n]
-+    pon = [p for p, n in devices().items() if n == "qpnp_pon" or "pon" in n or "pwrkey" in n]
++    pon = []    # the power button belongs to q2sleep
      if pon:
          try:
              stock = subprocess.Popen(['runuser', '-u', 'steamos', '--', STOCK] + pon, env=ENV,

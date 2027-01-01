@@ -1639,8 +1639,21 @@ static int __maybe_unused qkx_execute(void)
 	/* A wakeup/freezer failure is a real abort while rollback is possible.
 	 * Do not race the freezer by overwriting shared wakeup state.
 	 */
-	ret = freeze_users();
-	pr_emerg("quest_kexec: PHASE 08: freeze_processes returned %d\n", ret);
+	{
+		int tries;
+
+		/* -EBUSY after a millisecond: a wakeup event (USB, charger, proximity) arrived since the suspend service last
+		 * looked. The abort itself resets that check, so the next try normally succeeds. A real timeout takes 20 s. */
+		for (tries = 1; ; tries++) {
+			ktime_t t0 = ktime_get();
+
+			ret = freeze_users();
+			if (ret != -EBUSY || tries >= 10 || ktime_ms_delta(ktime_get(), t0) > 1000)
+				break;
+			msleep(100);
+		}
+		pr_emerg("quest_kexec: PHASE 08: freeze_processes returned %d, try %d\n", ret, tries);
+	}
 	/* freeze_processes already thaws everything on failure. */
 	if (ret) {
 		goto release_devices;

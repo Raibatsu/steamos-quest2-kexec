@@ -1,0 +1,11 @@
+[Unit]
+Description=Quest 2: sleep with the power button or when the headset is taken off; power button held = shut down
+
+[Service]
+ExecStart=/usr/bin/q2sleep run
+ExecStopPost=/usr/bin/q2sleep wakeup
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,168 @@
+#!/usr/bin/python3 -I
+# q2sleep                  state of the sleep function
+# q2sleep now | wake       go to sleep / wake up
+# q2sleep after <seconds>  sleep this long after the headset is taken off (0 = only with the power button)
+# q2sleep run              the service (q2-sleep.service)
+#
+# Power button: short press = sleep or wake up, held for 3 seconds = shut down.  Taking the headset off = sleep, putting it on = wake up.
+# Asleep: the screen has no power, Meta's tracker has stopped the cameras and sensors, Steam, SteamVR and games are frozen where they are,
+# the fan and Wi-Fi are off.  This is not the kernel's suspend: the chip keeps running with nothing to do (about 1.3 W instead of 8 W).
+import glob, os, select, socket, struct, subprocess, sys, time
+SETTING, SOCK, STATE = '/var/lib/q2/sleepafter', '/run/q2sleep.sock', '/run/q2sleep.state'
+CG = '/sys/fs/cgroup/'
+# the loops of these helpers would only wake the processor up; q2-perf comes before the desktop because it stops and continues a part of it
+FROZEN = ['system.slice/q2-%s.service' % s for s in ('perf', 'autovr', 'vr', 'steam', 'vraffinity', 'leptonlog', 'camae', 'lens')] + ['user.slice', 'system.slice/q2-desktop.service']
+ISLAND = 'system.slice/q2-island.service'
+MARK = '/run/q2sleep.asleep'    # exists from the first step of going to sleep to the last one of waking up
+
+def log(m): print(m, flush=True)
+def read(p, d=''):
+    try:
+        with open(p) as f: return f.read().strip()
+    except OSError: return d
+def write(p, v):
+    try:
+        with open(p, 'w') as f: f.write(str(v))
+        return True
+    except OSError: return False
+def run(cmd, t=10, **k):
+    try: return subprocess.run(cmd, timeout=t, capture_output=True, text=True, **k)
+    except (OSError, subprocess.TimeoutExpired) as e: log('%s: %s' % (cmd[0], e)); return None
+def after():
+    try: return max(0, int(read(SETTING, '60')))
+    except ValueError: return 60
+
+def freeze(group, on):
+    p = CG + group
+    if not write(p + '/cgroup.freeze', int(on)): return
+    end = time.monotonic() + 2
+    while time.monotonic() < end and ('frozen %d' % on) not in read(p + '/cgroup.events'): time.sleep(0.02)
+def panel(on):
+    r = run(['/usr/bin/q2kms', 'panel', str(int(on))]); ok = bool(r and r.returncode == 0)
+    log('screen: ' + (r.stdout.strip() if r else 'no answer')); return ok
+def hands_off():   # ends the process that gave the controllers to the tracker, so that it lets go of them; q2island-inner starts a new one after waking up
+    for p in read(CG + ISLAND + '/cgroup.procs').split():
+        if read('/proc/%s/cmdline' % p).startswith('/q2/q2islandhost\0hands'): os.kill(int(p), 15)
+def tracker(call):   # Meta's own power switch of the tracker: 1 run, 2 standby, 4 sleep
+    for p in glob.glob('/proc/[0-9]*/cmdline'):
+        if not read(p).startswith('/q2/q2islandhost') or '\0hands' in read(p): continue
+        pid = p.split('/')[2]
+        try: env = [e for e in open('/proc/%s/environ' % pid, 'rb').read().split(b'\0') if e]
+        except OSError: continue
+        r = run(['nsenter', '-t', pid, '-m', '/usr/bin/env', '-i'] + [os.fsdecode(e) for e in env] +
+                ['/usr/bin/chroot', '/run/q2island/root', '/q2/q2islandhost', 'gate', str(call)])
+        if r is None or r.returncode: log('tracker: call %d failed' % call)
+        return
+def idle_states(allow):
+    # the tracker's start script keeps the processor out of its idle states by holding /dev/cpu_dma_latency open with 0 in it; change that same request
+    import ctypes
+    for pid in read(CG + ISLAND + '/cgroup.procs').split():
+        if '/usr/bin/q2island-inner' not in read('/proc/%s/cmdline' % pid): continue
+        for fd in glob.glob('/proc/%s/fd/*' % pid):
+            try:
+                if not os.readlink(fd).endswith('/cpu_dma_latency'): continue
+                pfd = os.pidfd_open(int(pid)); f = ctypes.CDLL(None).syscall(438, pfd, int(fd.split('/')[-1]), 0)    # pidfd_getfd
+                if f >= 0: os.write(f, struct.pack('i', 2000000000 if allow else 0)); os.close(f)
+                os.close(pfd); return
+            except OSError: pass
+def fan():
+    return next((h + '/pwm1' for h in glob.glob('/sys/class/hwmon/*') if read(h + '/name') == 'pwmfan'), None)
+def wifi(on):   # everything that uses the network is frozen; NetworkManager connects again by itself. Saves 0.5 W
+    if os.path.exists('/sys/class/net/wlan0'): run(['ip', 'link', 'set', 'wlan0', 'up' if on else 'down'])
+def sinks(suspend):   # a frozen PipeWire would leave its last bit of sound repeating
+    for what in ('suspend-sink', 'suspend-source'):
+        run(['runuser', '-u', 'steamos', '--', 'env', 'XDG_RUNTIME_DIR=/run/user/1000', 'pactl', what, str(int(suspend))], 3)
+
+def sleep():
+    if os.path.exists(MARK): return
+    t = time.monotonic(); write(MARK, read(fan() or '', '255'))
+    if not panel(False):    # without a working screen switch: stay as we are
+        os.unlink(MARK); return
+    sinks(True)
+    for g in FROZEN: freeze(g, True)
+    hands_off(); time.sleep(0.3); tracker(4); time.sleep(2.5)    # its cameras and the sensor chip need a moment to stop
+    freeze(ISLAND, True); idle_states(True)
+    if int(read('/sys/class/net/wlan0/flags', '0x0'), 16) & 1: write(MARK + '.wifi', 1); wifi(False)
+    f = fan(); f and write(f, 0)
+    write(STATE, 'asleep\n'); log('asleep after %.1f s' % (time.monotonic() - t))
+def wake(why=''):
+    if not os.path.exists(MARK): return
+    t = time.monotonic(); f = fan(); f and write(f, read(MARK) or 255)
+    idle_states(False); freeze(ISLAND, False); tracker(1)
+    for g in reversed(FROZEN): freeze(g, False)
+    panel(True) or panel(True); sinks(False)
+    if os.path.exists(MARK + '.wifi'): wifi(True); os.unlink(MARK + '.wifi')
+    os.unlink(MARK); write(STATE, 'awake\n'); log('awake after %.1f s%s' % (time.monotonic() - t, ' (%s)' % why if why else ''))
+def shutdown(why):
+    log(why + ': shutting down'); wake()
+    run(['q2vr', 'stop'], 30); time.sleep(3); run(['systemctl', 'stop', 'q2-ctltrack', 'q2-camd'], 30); os.sync(); run(['systemctl', 'poweroff'])
+
+def find_key():
+    for d in glob.glob('/sys/class/input/event*/device/name'):
+        if read(d) == 'pm8941_pwrkey': return '/dev/input/' + d.split('/')[4]
+def serve():
+    wake('left over from before')
+    write(STATE, 'awake\n')
+    key = None
+    while key is None:
+        key = find_key()
+        if key is None: time.sleep(2)
+    key = os.open(key, os.O_RDONLY | os.O_NONBLOCK)
+    try: os.unlink(SOCK)
+    except OSError: pass
+    ctl = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); ctl.bind(SOCK); os.chmod(SOCK, 0o600)
+    prox = None; down = None; worn = None; off_at = None; battery_at = 0
+    asleep = lambda: os.path.exists(MARK)
+    log('ready; sleep after %d s without the headset on' % after())
+    while True:
+        # the tracker's sensor service opens this first, with the calibration; a second reader gets a copy of every message
+        if prox is None and not asleep() and any(read('/proc/%s/comm' % p) == 'q2metapose' for p in read(CG + ISLAND + '/cgroup.procs').split()):
+            try: prox = os.open('/dev/syncboss_powerstate0', os.O_RDONLY | os.O_NONBLOCK)
+            except OSError: pass
+        now = time.monotonic()
+        # the time without the headset counts only once SteamVR runs: its start must not be frozen halfway
+        if off_at is not None and not asleep() and read('/tmp/q2vr/state') != 'running': off_at = now
+        waits = [60.0 if asleep() else 10.0]
+        if down is not None: waits.append(down + 3 - now)
+        if off_at is not None and not asleep() and after(): waits.append(off_at + after() - now)
+        ready = select.select([key, ctl] + ([prox] if prox is not None else []), [], [], max(0.0, min(waits)))[0]
+        now = time.monotonic()
+        if key in ready:
+            for _, _, kind, code, val in struct.iter_unpack('qqHHi', os.read(key, 24 * 64)):
+                if kind != 1 or code != 116 or val == 2: continue
+                if val: down = now
+                elif down is not None:
+                    down = None
+                    if asleep():
+                        wake('power button'); off_at = time.monotonic() if worn is False else None
+                    else: log('power button'); off_at = None; sleep()
+                    while select.select([key], [], [], 0)[0]: os.read(key, 24 * 64)    # presses while we were busy do not count
+        if ctl in ready:
+            m = ctl.recv(16)
+            if m == b'now': off_at = None; sleep()
+            elif m == b'wake': wake('asked'); off_at = time.monotonic() if worn is False else None
+        if prox is not None and prox in ready:
+            try: data = os.read(prox, 4096)
+            except OSError: data = b''
+            # 11 bytes each: 7 of header, then the event; 2 = covered, 3 = free
+            for i in range(0, len(data) - 10, 11):
+                ev = data[i + 7]
+                if ev == 2: worn, off_at = True, None; asleep() and wake('headset on')
+                elif ev == 3: worn, off_at = False, now
+        if down is not None and now - down >= 3: shutdown('power button held'); return
+        if off_at is not None and not asleep() and after() and now - off_at >= after():
+            off_at = None; log('headset off for %d s' % after()); sleep()
+        if asleep() and now >= battery_at:
+            battery_at = now + 60; level = read('/sys/class/power_supply/bq27z561-0/capacity')
+            if level.isdigit() and int(level) <= 4 and read('/sys/class/power_supply/quest2-usb/online') != '1': shutdown('battery at %s %%' % level); return
+def main():
+    a = sys.argv[1:]
+    if os.getuid(): os.execvp('sudo', ['sudo', '/usr/bin/q2sleep'] + a)
+    if a == ['run']: serve()
+    elif a == ['wakeup']: wake('service ended')    # if the service ever ends while asleep
+    elif a in (['now'], ['wake']):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.sendto(a[0].encode(), SOCK)
+    elif len(a) == 2 and a[0] == 'after' and a[1].isdigit(): write(SETTING, a[1] + '\n'); print('sleep %s' % ('%s seconds after the headset is taken off' % a[1] if int(a[1]) else 'only with the power button'))
+    elif not a: print('%s; sleep %s' % (read(STATE, 'not running'), '%d seconds after the headset is taken off' % after() if after() else 'only with the power button'))
+    else: print('usage: q2sleep [now | wake | after <seconds>]'); sys.exit(2)
+main()

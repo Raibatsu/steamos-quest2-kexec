@@ -223,7 +223,7 @@ static void check_late(void)
 				if (socketpair(1, 5 | 02000000, 0, evfd[NC])) { dprintf(1, "socketpair failed\n"); evfd[NC][0] = evfd[NC][1] = -1; }
 				dprintf(1, "controller connected, type %d (%s): %s serial %s fw %s\n", t, t ? "right" : "left", C[NC].sid, C[NC].serial, C[NC].fw);
 				NC++; if (statusCb) notify(&C[NC - 1]);
-				if (cts && !track(&C[NC - 1], evfd[NC - 1][1])) cts_sent++;
+				if (cts) cts_sent++;   // the separate "hands" process hands them to this tracker
 			}
 		}
 		*e = sv; p = *e ? e + 1 : e;
@@ -287,6 +287,21 @@ __attribute__((used)) int q2main(int argc, char **argv)
 	G(Rstat, "AParcel_readStatusHeader"); G(Sisok, "AStatus_isOk"); G(Sexcode, "AStatus_getExceptionCode"); G(Smsg, "AStatus_getMessage");
 	ctsCls = Cdef(CTS, noc, nod, dummyTx); ctClientCls = Cdef("oculus.internal.tracking.IControllerTrackingClient", noc, nod, ctClientTx);
 	gateCls = Cdef(GATE, noc, nod, dummyTx);
+	// "q2islandhost hands <left> <right>": gives the controllers to the tracker and holds them as long as it runs.  A process of its own because
+	// the tracker only lets go of them when their source ends, and after it has slept it takes them only from a new one
+	if (argc == 4 && argv[1][0] == 'h') {
+		Pmax(1); Pstart();
+		for (int a = 2; a < 4; a++) { parse(argv[a], &C[NC], a - 2); if (socketpair(1, 5 | 02000000, 0, evfd[NC])) return 1; NC++; }
+		for (int i = 0; i < 40 && !find_cts(); i++) usleep(250000);
+		if (!cts) return 1;
+		for (int i = 0; i < NC; i++) if (track(&C[i], evfd[i][1])) return 1;   // q2island-inner starts it again
+		for (;;) { static char eb[4096]; for (int i = 0; i < NC; i++) while (recv(evfd[i][0], eb, sizeof eb, 0x40 /*MSG_DONTWAIT*/) > 0); if (!Balive(cts)) return 1; usleep(250000); }
+	}
+	// "q2islandhost gate <n>" (q2sleep): one call to the running tracker's power switch, then exit.  2 = cameras and DSP rest, 1 = run
+	if (argc == 3 && argv[1][0] == 'g' && argv[2][0] >= '1' && argv[2][0] <= '4') {
+		gate = SMcheck(GATE "/trackingserver");
+		return !gate || !Bassoc(gate, gateCls) || gate_call(argv[2][0] - '0') != 0;
+	}
 	for (int a = 1; a < argc && a <= 2; a++) if (argv[a][0]) { parse(argv[a], &C[NC], a - 1); dprintf(1, "controller type %d (%s): %s serial %s fw %s\n", a - 1, a == 2 ? "right" : "left", C[NC].sid, C[NC].serial, C[NC].fw); NC++; }
 	// desk-251d: AF_UNIX + SOCK_SEQPACKET (+CLOEXEC).  desk-251 passed no socket type -> EINVAL, the fds stayed 0 and
 	// the tracker got this program's stdin as each controller's event channel (and the loop below could block on it)

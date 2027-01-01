@@ -496,3 +496,13 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
   window into its DSP's memory. The driver's set-up is written for a chip fresh out of reset, so after the kexec it went to the wrong place and
   the chip stayed as Quest OS left it. `cm710x_codec_probe` now pulls the reset line (gpio148) first. Confirmed by ear on the first start with it.
   Do not unbind/rebind the sound drivers by hand: a failed probe leaves its PM notifier registered and the next bind crashes the kernel.
+- **Sleep (`q2sleep`):** not the kernel's suspend, but everything stopped while the kernel keeps running. Whole headset, USB cable in, Steam's menu: 7.8 W awake; 2.7 W with the
+  screen off (`q2kms panel 0`, CRTC ACTIVE=0), programs frozen (cgroup freezer) and the tracker on standby; 1.85 W with the tracker on "sleep now" and frozen and the fan off; about 1.3 W with Wi-Fi off too.
+  Meta's `IDomainPowerGate/trackingserver`: call 2 leaves the cameras and the 1 kHz SyncBoss stream running, call 4 stops both, call 1 starts them again (`q2islandhost gate <n>`).
+  `q2island-inner` holds `/dev/cpu_dma_latency` at 0 (no idle states); `q2sleep` borrows that file with `pidfd_getfd` and changes the same request. cpu0 still never uses its deep idle state.
+  PipeWire's devices are suspended first, otherwise the last bit of sound could repeat. Processor cores stay on: taking them offline would drop the affinities set by `q2vraffinity`.
+- **Controllers after sleep:** the tracker drops them when it sleeps and takes them again only from a new source ("Received controller status from new source before old source death").
+  So a process of its own (`q2islandhost hands`) holds them: `q2sleep` ends it first, the tracker unregisters both, and `q2island-inner` starts it again 3 s after waking up.
+- **Proximity sensor:** silent until the driver got its calibration (`PROX_PS_*` in Meta's persist partition, asked for as firmware files). `q2island-inner` copies them before the sensors service starts.
+  `/dev/syncboss_powerstate0`, 11 bytes per message, byte 7: 2 = on the head, 3 = off.
+- **`-16` at the start is not always memory:** `freeze_processes` returns -EBUSY within 1-3 ms when a wakeup event arrived ("Freezing of tasks aborted"). The loader now tries up to 10 times.
