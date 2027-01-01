@@ -43,7 +43,30 @@
  	float cs[3] = { 0.996f - 0.007f * rsq, 1.0f, 1.006f + 0.020f * rsq };
  	float l = eye == 0 ? -T_OUT : -T_IN, r = eye == 0 ? T_IN : T_OUT;
  	for (int c = 0; c < 3; c++) {
-@@ -725,10 +750,21 @@
+@@ -458,6 +483,7 @@
+ 	int nc = 0; VRInputComponentHandle_t ch[NC]; char code[NC][6]; float last[NC];
+ 	double dfh_q[4] = { 1, 0, 0, 0 }, dfh_t[3] = { 0, 0, 0 };
+ 	double lastcnt = -1; int stale = 100000; int lastbatt = -1; int src = -1;
++	double ptrlast[5] = { 0, 0, 0, 0, 0 }; bool ptrseen = false; int ptridle = 100000;
+ 	double mo_q[4] = { 1, 0, 0, 0 }, mo_t[3] = { 0, 0, 0 }; int mdbg = 0;   // desk-251: Meta pose -> SteamVR controller frame
+ 	DriverPose_t pose = {};
+ 	EVRInitError Activate(uint32_t unObjectId) override
+@@ -550,7 +576,13 @@
+ 		bool meta = g_mctl_ok[slot];                       // desk-251: pose from Meta's tracker (q2metapose)
+ 		bool real = btn || meta;
+ 		double pt[5] = { 0, 0, 0, 0, 0 };
+-		bool mouse = !real && slot == 1 && read_ptr(pt);
++		// the mouse stands in for the right hand only while it is used (until 60 s after the last move, click or key): q2input is always there
++		bool ptr = slot == 1 && read_ptr(pt);
++		if (ptr) {
++			bool used = false; for (int i = 0; i < 5; i++) { used |= ptrseen && pt[i] != ptrlast[i]; ptrlast[i] = pt[i]; }
++			ptrseen = true; if (used) ptridle = 0; else if (ptridle < 100000) ptridle++;
++		}
++		bool mouse = !real && ptr && ptridle < 30000;
+ 		int nsrc = meta ? (btn ? 3 : 4) : btn ? 1 : mouse ? 2 : 0;
+ 		if (nsrc != src) { Log("q2hmd: %s hand now %s\n", slot ? "right" : "left", nsrc == 3 ? "Meta's tracking + Touch buttons" : nsrc == 4 ? "Meta's tracking (no button data)" :
+ 		    nsrc == 1 ? "the Touch controller" : nsrc == 2 ? "the mouse pointer" : "not tracking"); src = nsrc; }
+@@ -725,10 +757,21 @@
  public:
  	uint32_t id = k_unTrackedDeviceIndexInvalid;
  	PropertyContainerHandle_t cont = 0; int ipd_mm = 63;
@@ -66,7 +89,7 @@
  		ipd_mm = mm; setVal<float>(cont, Prop_UserIpdMeters_Float, mm / 1000.0f, k_unFloatPropertyTag);
  		Log("q2hmd: eye separation now %d mm\n", mm);
  	}
-@@ -742,10 +778,15 @@
+@@ -742,10 +785,15 @@
  		setStr(c, Prop_TrackingSystemName_String, "q2hmd");
  		setStr(c, Prop_RenderModelName_String, "generic_hmd");
  		setVal<float>(c, Prop_DisplayFrequency_Float, (float)envi("Q2VR_HZ", 72), k_unFloatPropertyTag);
@@ -82,7 +105,7 @@
  		setVal<float>(c, Prop_UserIpdMeters_Float, ipd, k_unFloatPropertyTag); ipd_mm = (int)(ipd * 1000 + 0.5f);
  		Log("q2hmd: eyes: IPD %d mm (slider position %d), left eye on the %s half of the panel\n", ipd_mm, IPDPOS, envi("Q2VR_EYESWAP", 0) ? "lower" : "upper");
  		setVal<float>(c, Prop_UserHeadToEyeDepthMeters_Float, 0.0f, k_unFloatPropertyTag);
-@@ -852,9 +893,11 @@
+@@ -852,9 +900,11 @@
  			const char *v = getenv("Q2VR_LENSADJ"); int sg = 1, n = 0;
  			if (v && *v == '-') { sg = -1; v++; }
  			while (v && *v >= '0' && *v <= '9') n = n * 10 + (*v++ - '0');
