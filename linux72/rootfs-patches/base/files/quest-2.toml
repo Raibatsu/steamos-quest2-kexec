@@ -1,0 +1,40 @@
+# Quest 2 for steamos-manager: without a matching file, Steam's Performance tab gets an empty profile list and does not work
+[[device]]
+dt.compatible = "oculus,hollywood"
+device = "steam_frame"
+variant = "Deckard"
+friendly_name = "Steam Frame"
+
+[gpu_performance]
+driver = "devfreq"
+sysfs_path = "/sys/devices/platform/soc@0/3d00000.gpu/devfreq/3d00000.gpu"
+min_freq = 305
+
+[performance_profile]
+platform_profile_driver = "custom"
+suggested_default = "Performance"
+
+[[performance_profile.custom_profile]]
+name = "Performance"
+cpufreq = [
+  { policy = 0, max = 1804800 },
+  { policy = 4, max = 2419200 },
+  { policy = 7, max = 2841600 },
+]
+
+[[performance_profile.custom_profile]]
+name = "Balanced"
+cpufreq = [
+  { policy = 0, max = 1804800 },
+  { policy = 4, max = 2054400 },
+  { policy = 7, max = 2073600 },
+]
+
+[[performance_profile.custom_profile]]
+name = "Powersave"
+cpufreq = [
+  { policy = 0, max = 1516800 },
+  { policy = 4, max = 1574400 },
+  { policy = 7, max = 1632000 },
+]
+gpufreq_limit = 525

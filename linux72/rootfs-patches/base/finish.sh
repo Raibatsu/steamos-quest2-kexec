@@ -80,6 +80,12 @@ fi
 # SteamVR looks for its button layouts for older games (config/legacy_actions.json) and controller translations (input/remapping_*.json) in the folder it
 # is started from: without these links, games without their own SteamVR layout get no buttons at all
 for d in config input; do [ -e "$R/opt/steamvr/bin/linuxarm64/$d" ] || ln -s "../../resources/$d" "$R/opt/steamvr/bin/linuxarm64/$d"; done
+install -m644 "$P/base/files/quest-2.toml" "$R/usr/share/steamos-manager/devices/"    # Steam's Performance tab
+python3 "$P/base/patch_hmdrates.py" "$R/usr/share/q2vr/driver_q2hmd.so" || echo "note: Steam's Performance tab will not open"
+python3 "$P/base/patch_vrbuffer.py" "$R/opt/steamvr/bin/linuxarm64/vrcompositor" || echo "note: SteamVR can quit when a window is dragged"
+# one battery in Steam: the charger driver looks like a second one with 0 %, so UPower must not see it (charging is not affected)
+mkdir -p "$R/etc/systemd/system/upower.service.d"
+printf '[Service]\nInaccessiblePaths=-%s\n' "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-02/c440000.spmi:pmic@2:charger@1000/power_supply/quest2-charger" > "$R/etc/systemd/system/upower.service.d/q2-onebattery.conf"
 # starting Steam ends leftover gamescope screens: only its own, not the menu's
 sed -i 's|pgrep -u "$U" -x gamescope-wl|pgrep -u "$U" -f "^/tmp/q2gamescope-vr "|' "$R/usr/bin/q2steam"
 for l in bin lib sbin; do [ -L "$R/$l" ] || { echo "/$l is no longer a link to /usr: this disk would not start"; exit 1; }; done

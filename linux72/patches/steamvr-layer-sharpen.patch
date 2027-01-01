@@ -107,7 +107,7 @@
 +	if (f >= 0) { n = read(f, c, sizeof c - 1); close(f); }
 +	if (n > 0 && c[n - 1] == '\n') n--;
 +	c[n > 0 ? n : 0] = 0;
-+	uint64_t w = strstr(c, "vrcompositor") == c ? 160ull << 20 : strstr(c, "vrwebhelper") == c ? 32ull << 20 : 0;
++	uint64_t w = strstr(c, "vrwebhelper") == c ? 32ull << 20 : 0;   // not the compositor: it fills all of it, front to back
 +	if (w) {
 +		if ((f = open("/var/lib/q2/nopoolcut", 0)) >= 0) { close(f); w = 0; }
 +		snprintf(g_poolflag, sizeof g_poolflag, "/tmp/q2vr-pool-overrun-%s", c);

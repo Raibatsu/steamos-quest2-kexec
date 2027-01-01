@@ -1,8 +1,18 @@
 Games: every start goes through q2launchwrap also with the newer Steam layout, and PC games get the system graphics driver instead of ours.
 Steam's menu program keeps its real name (steamwebhelper), so that gamescope does not stretch its windows.
 Games draw in tiles (GMEM): see the comment in q2launchwrap.
+--mangoapp: the performance overlay of Steam's Performance tab, as in the Steam Frame's own gamescope-session.
 --- a/usr/bin/q2steam
 +++ b/usr/bin/q2steam
+@@ -150,7 +150,7 @@
+   DR=$(cat /var/lib/q2/deskres 2>/dev/null|tr -cd 0-9x); DRW=${DR%x*}; DRH=${DR#*x}; [ -n "$DRW" ] && [ -n "$DRH" ] && [ "$DRW" != "$DRH" ] || { DRW=1280; DRH=720; }
+     # desk-356: Steam's UI in VR at the panel rate (gamescope -r); /var/lib/q2/steamvrhz overrides (e.g. 45 = less GPU)
+     SVRHZ=$(cat /var/lib/q2/steamvrhz 2>/dev/null | tr -cd 0-9); SVRHZ=${SVRHZ:-$(cat /var/lib/q2/vrhz 2>/dev/null | tr -cd 0-9)}; SVRHZ=${SVRHZ:-72}   # desk-382: follows vrhz
+-    GSOVR="/tmp/q2gamescope-vr --backend openvr -r $SVRHZ --xwayland-count 2 --nested-width ${DRW:-1280} --nested-height ${DRH:-720} --output-width 1920 --output-height 1080 --steam --virtual-connector-strategy PerAppId --vr-overlay-key valve.steam.gamepadui.fallback --vr-app-overlay-key valve.steam.desktopgame --"
++    GSOVR="/tmp/q2gamescope-vr --backend openvr -r $SVRHZ --xwayland-count 2 --nested-width ${DRW:-1280} --nested-height ${DRH:-720} --output-width 1920 --output-height 1080 --steam --mangoapp --virtual-connector-strategy PerAppId --vr-overlay-key valve.steam.gamepadui.fallback --vr-app-overlay-key valve.steam.desktopgame --"
+   fi
+   L "steam: gamescope for VR mode: ${GSOVR:+OpenVR backend (like the Frame), fallback }headless"
+   GEVR="env -u LIBGL_ALWAYS_SOFTWARE -u GALLIUM_DRIVER -u Q2_ZINK_GPU -u LIBGL_KOPPER_DISABLE -u __EGL_VENDOR_LIBRARY_DIRS -u MESA_LOADER_DRIVER_OVERRIDE -u MESA_VK_WSI_DEBUG LD_LIBRARY_PATH=/opt/q2gpu/lib LIBGL_DRIVERS_PATH=/opt/q2gpu/lib/dri __EGL_VENDOR_LIBRARY_FILENAMES=/opt/q2gpu/share/glvnd/egl_vendor.d/50_mesa.json VK_ICD_FILENAMES=$Q2GPUICD TU_KGSL_PRIO=$STPRIO"
 @@ -164,6 +164,15 @@
  #    only; they leaked into games (OneShot's Proton loaded the layer: "q2vrdisplay: instance created" in every process)
  #  - Proton writes its log (PROTON_LOG=1) to ~/q2proton/steam-<appid>.log, which goes out with Ctrl+Alt+U
