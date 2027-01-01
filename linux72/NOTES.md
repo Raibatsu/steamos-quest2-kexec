@@ -608,4 +608,7 @@ Whole headset in Steam's menu at 72 Hz, USB input plus battery current; the test
 
 ## "Desktop" and streaming from a PC (2027-01-01)
 
+- **No stream picture for the first seconds: a bug in Linux' decoder driver** (venus). Steam Link restarts the decoder's input after it got the picture size and before it starts the output. The driver then went to the state for a size change
+  in the middle of a stream, in which starting the output does nothing: "Broken pipe" and no picture until Steam Link gave up and began again. Fixed in `drivers/q2video/venus.patch` (`vdec_start_output`). The same order of calls in a test
+  program: 0 pictures before, 108 of 108 after. Still open: how much of the delay (73 to 97 ms, `vrlink_aftm_*.csv` on the PC) came from it. To see more: `echo 3 > /sys/class/video4linux/video2/dev_debug`, dynamic debug for `venus_core`.
 - Idle menu: GPU limit 490 instead of 441 MHz. At 441 MHz 8 of 128 frames were lost, at 490 none.

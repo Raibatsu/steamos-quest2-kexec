@@ -155,3 +155,21 @@
  static int venus_core_deinit(struct venus_core *core)
  {
  	struct venus_hfi_device *hdev = to_hfi_priv(core);
+--- a/vdec.c
++++ b/vdec.c
+@@ -1153,7 +1153,14 @@
+ 		if (ret)
+ 			return ret;
+ 
+-		if (inst->next_buf_last) {
++		if (inst->next_buf_last && !inst->streamon_cap) {
++			/*
++			 * The client restarted its input after the source change event, before the first
++			 * CAPTURE STREAMON (Steam Link does). In DRC that STREAMON would do nothing and
++			 * no picture would ever come: STOPPED makes it set up the output.
++			 */
++			inst->codec_state = VENUS_DEC_STATE_STOPPED;
++		} else if (inst->next_buf_last) {
+ 			inst->codec_state = VENUS_DEC_STATE_DRC;
+ 		} else {
+ 			inst->codec_state = VENUS_DEC_STATE_DECODING;
