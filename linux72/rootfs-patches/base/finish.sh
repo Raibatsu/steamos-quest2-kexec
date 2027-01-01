@@ -96,6 +96,13 @@ if [ -f "$B/steamos-manager" ]; then
 else install -m644 "$P/base/files/quest-2-old.toml" "$R/usr/share/steamos-manager/devices/quest-2.toml"; echo "note: profiles in Steam's Performance tab jump back, see tools/build_steamos_manager.sh"; fi
 install -m 755 "$B/driver_q2hmd.so" "$R/usr/share/q2vr/"    # lens centres from the factory data, refresh rates to choose from
 python3 "$P/base/patch_vrbuffer.py" "$R/opt/steamvr/bin/linuxarm64/vrcompositor" || echo "note: SteamVR can quit when a window is dragged"
+# The picture streamed from a PC comes in two parts (sharp centre, wide surround) and in video colours.  Only SteamVR's "achromatic" lens shaders
+# handle that, without them it is pink.  q2chroma.py gives them the full lens correction, so they can be used all the time, and adds one for
+# SteamVR's menus on top of the stream (q2stream.spv).  It also makes every picture of the stream visible, not only one in 16.
+# After patch_vrbuffer.py: both change vrcompositor.
+install -m 755 "$P/base/files/q2chroma.py" "$R/usr/share/q2vr/"; install -m 644 "$P/base/files/q2stream.spv" "$R/usr/share/q2vr/"
+python3 "$P/base/files/q2chroma.py" "$R/opt/steamvr" && sed -i 's/^ACHRO=false; .*/ACHRO=true   # needed for streaming, full lens correction through q2chroma.py/' "$R/usr/bin/q2vrtest"
+grep -q '^ACHRO=true' "$R/usr/bin/q2vrtest" || echo "note: the picture streamed from a PC will be pink"
 # one battery in Steam: the charger driver looks like a second one with 0 %, so UPower must not see it (charging is not affected)
 mkdir -p "$R/etc/systemd/system/upower.service.d"
 printf '[Service]\nInaccessiblePaths=-%s\n' "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-02/c440000.spmi:pmic@2:charger@1000/power_supply/quest2-charger" > "$R/etc/systemd/system/upower.service.d/q2-onebattery.conf"
