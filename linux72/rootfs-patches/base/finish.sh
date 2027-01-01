@@ -67,7 +67,8 @@ S=$R/var/lib/q2; mkdir -p "$S" "$R/var/log/q2"; rm -f "$S/nobuttons" "$S/novr"
 def() { [ -e "$S/$1" ] || printf '%s' "${2:-}" > "$S/$1"; }
 [ -e "$S/island72" ] || { rm -f "$S/island_off"; : > "$S/island72"; }    # earlier versions of this script switched Meta's tracker off
 for f in island_nopc noaudio nobt noautostart; do def $f; done    # parts of the 4.19 port that this kernel replaces
-def stayawake $'1\n'; def q2ht_camera $'0\n'; def vrhz $'90\n'; def eyeshift $'0\n'; def volkeys $'volume\n'; def volmode $'shift\n'
+def stayawake $'1\n'; def q2ht_camera $'0\n'; def vrhz $'90\n'; def eyeshift $'0\n'; def eyeswap $'1\n'; def volkeys $'volume\n'; def volmode $'shift\n'
+# eyeswap: the panel's upper half is in front of the RIGHT eye
 
 mkdir -p "$R/usr/lib/firmware/ath11k/QCA6390/hw2.0"
 install -m 644 "$F"/ath11k/* "$R/usr/lib/firmware/ath11k/QCA6390/hw2.0/"
