@@ -63,7 +63,9 @@ class Pages:   # the web pages Steam shows: every page process but the first, wh
                 try: f = open('/proc/%s/stat' % p).read().rsplit(')', 1)[1].split(); z = b'--type=zygote' in open('/proc/%s/cmdline' % p, 'rb').read() or b'--type=renderer' in open('/proc/%s/cmdline' % p, 'rb').read()
                 except OSError: continue
                 procs[int(p)] = (int(f[1]), int(f[19]), int(f[11]) + int(f[12]), z)
-        r = sorted((v[1], p, v[2]) for p, v in procs.items() if v[3] and v[0] in procs and procs[v[0]][3])
+        # helpers have the same name and parent as pages, but only pages have a drawing thread
+        page = lambda p: any(read(t) == 'Compositor' for t in glob.glob('/proc/%d/task/*/comm' % p))
+        r = sorted((v[1], p, v[2]) for p, v in procs.items() if v[3] and v[0] in procs and procs[v[0]][3] and page(p))
         return [(p, t) for _, p, t in r[1:]]
     def pause(self, seconds):    # only those that are busy: more than 10 % of a core since the last look
         new = dict(self.find())
@@ -123,8 +125,8 @@ def serve():
             write(STATE, '%s, %s, %s, %.0f C, fan %d %%\n' % (profile, 'a game runs' if playing else 'no game', was or '', t, round(level / 2.55)))
         if pages.paused and (starting or not (now - touched > 60 or playing and now - menu > 60)): pages.go_on()
         slow = not starting and (profile == 'Powersave' or profile != 'Performance' and not playing and now - used > AWAKE_AFTER_INPUT)
-        # the picture needs up to 8 ms of GPU time at 441 MHz: fits in a frame at 72 Hz, not safely at 90
-        speeds(slow, None if manual else (441600000 if read('/var/lib/q2/vrhz') != '90' else 587000000) if slow else top * 1000000)
+        # the menu needs 8.4 ms of GPU time at 490 MHz: no frame lost at 72 Hz (at 441 MHz 9.1 ms, 8 of 128 lost), not safe at 90
+        speeds(slow, None if manual else (490000000 if read('/var/lib/q2/vrhz') != '90' else 587000000) if slow else top * 1000000)
         if was != ('low speed' if slow else 'full speed'): was = 'low speed' if slow else 'full speed'; print('%s (%s, %s)' % (was, profile, 'game' if playing else 'no game'), flush=True)
 
 ZONES = [z for z in glob.glob('/sys/class/thermal/thermal_zone*') if read(z + '/type').startswith(('cpu', 'gpu', 'cluster'))]

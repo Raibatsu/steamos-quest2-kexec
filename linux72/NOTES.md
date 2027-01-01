@@ -597,10 +597,15 @@ Whole headset in Steam's menu at 72 Hz, USB input plus battery current; the test
 - **Measured one at a time, from 7.2-7.3 W:** fan 100 % -> 35 % (9600 -> 4900 rpm, same as off) -0.7 W; processor at most about 1.06 GHz -0.55 W; `schedutil` alone 0; GPU 441 instead of 670 MHz about 0, with the slow processor -0.15 W; GPU 305 MHz -0.65 W but dropped frames;
   one busy Steam page frozen -0.65 W; screen brightness 349 -> 100 -0.1 W; deep idle states allowed 0.
 - **`q2power`** does this by itself: no game: low speed, full speed for 8 s after a button or stick; game: full speed; fan 35 % up to 56 C, 100 % from 75 C. The menu went from 7.3 to about 5.7-6.3 W without dropped frames. Off: `/var/lib/q2/nopower`.
-- **The Store page never stops:** its front page plays a trailer and an endless banner animation, and Steam does not hide the page after it was left: 110-180 % of a core until Steam restarts. `q2power` stops (SIGSTOP) busy web pages when no controller was touched for a minute, and in games until the Steam button is pressed.
+- **The Store page never stops:** its front page plays a trailer and an endless banner animation, and Steam does not hide the page after it was left: 110-180 % of a core until Steam restarts. `q2power` stops (SIGSTOP) busy web pages when no controller was touched for a minute, and in games until the Steam button is pressed. Pages are the processes with a `Compositor` thread, and the oldest
+  is Steam's own menu, which must go on (the first version, 9ca9888, could pause that one instead).
 - **Profiles and manual GPU clock jumped back:** steamos-manager 26.4.1 always reports the first value to Steam. Fixed upstream ("Query ... value from root"); `tools/build_steamos_manager.sh` builds that version. Its device files have a new layout (`quest-2.toml`; `quest-2-old.toml` is for the image's version).
   The old Powersave profile also pinned the GPU at 525 MHz, which cost power.
 - **Frame limit works**, but only as a divisor of the refresh rate: 30 gives 36 at 72 Hz, 15 gives 18. gamescope takes it through its Wayland protocol; the old X property `GAMESCOPE_FPS_LIMIT` is overwritten at once. Test: `gamescopectl debug_set_fps_limit 30`.
 - No hardware or driver behind them here: TDP limit, variable refresh rate, tearing, half-rate shading.
 - **Not done: memory runs at its highest speed all the time.** `fw_devlink.sync_state=strict` waits for `1dfa000.crypto`, which never gets a driver, so the interconnect keeps its INT_MAX start votes (`interconnect_summary`). Writing 1 to `state_synced` of `163d000.interconnect` and `1700000.interconnect` would
   drop them all at once; a driver without a vote of its own could then hang the headset.
+
+## "Desktop" and streaming from a PC (2027-01-01)
+
+- Idle menu: GPU limit 490 instead of 441 MHz. At 441 MHz 8 of 128 frames were lost, at 490 none.
