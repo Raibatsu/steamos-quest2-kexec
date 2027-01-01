@@ -605,9 +605,13 @@ Whole headset in Steam's menu at 72 Hz, USB input plus battery current; the test
 - No hardware or driver behind them here: TDP limit, variable refresh rate, tearing, half-rate shading.
 - **Not done: memory runs at its highest speed all the time.** `fw_devlink.sync_state=strict` waits for `1dfa000.crypto`, which never gets a driver, so the interconnect keeps its INT_MAX start votes (`interconnect_summary`). Writing 1 to `state_synced` of `163d000.interconnect` and `1700000.interconnect` would
   drop them all at once; a driver without a vote of its own could then hang the headset.
+- **None of this reached Steam at first:** the port starts Steam on a private message bus (`dbus-run-session`), where steamos-manager does not exist. finish.sh puts it on the user's normal bus. In VR, Steam's tab then has "Manual GPU Clock"; "System Profile" also needs the SteamVR
+  settings `performanceSteamOSManagerCustomProfile` and `powersaveSteamOSManagerCustomProfile`, which `q2bright` fills in (Performance = Balanced, Playtime = Powersave). Test in the tab itself, not with `steamosctl`.
+- steamos-manager runs its jobs as root and outside of Steam's own view of the system, so `platform.toml` is empty: no factory reset, formatting, BIOS or dock updates from Steam.
 
 ## "Desktop" and streaming from a PC (2027-01-01)
 
+- **"Desktop" in Steam's list of programs did nothing:** `WAYLAND_DISPLAY` was set but empty, KWin then looks for a Wayland screen and ends at once. Its wrapper in q2steam now removes the empty variable; KWin runs on the GPU.
 - **No stream picture for the first seconds: a bug in Linux' decoder driver** (venus). Steam Link restarts the decoder's input after it got the picture size and before it starts the output. The driver then went to the state for a size change
   in the middle of a stream, in which starting the output does nothing: "Broken pipe" and no picture until Steam Link gave up and began again. Fixed in `drivers/q2video/venus.patch` (`vdec_start_output`). The same order of calls in a test
   program: 0 pictures before, 108 of 108 after. Still open: how much of the delay (73 to 97 ms, `vrlink_aftm_*.csv` on the PC) came from it. To see more: `echo 3 > /sys/class/video4linux/video2/dev_debug`, dynamic debug for `venus_core`.

@@ -102,5 +102,12 @@ printf '[Service]\nInaccessiblePaths=-%s\n' "/sys/devices/platform/soc@0/c440000
 python3 "$P/base/patch_gamescope.py" "$R/usr/bin/gamescope" || echo "note: Steam can crash at the start; games then have no picture until SteamVR restarts"
 # starting Steam ends leftover gamescope screens: only its own, not the menu's
 sed -i 's|pgrep -u "$U" -x gamescope-wl|pgrep -u "$U" -f "^/tmp/q2gamescope-vr "|' "$R/usr/bin/q2steam"
+# Steam on the user's normal message bus: on a private one it never found steamos-manager, so its Performance tab had no profiles and no GPU clock
+sed -i 's#^command -v dbus-run-session >/dev/null 2>&1 && RUN="dbus-run-session --"$#if [ -S "/run/user/$UIDN/bus" ]; then RUN="env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UIDN/bus"; else RUN="dbus-run-session --"; fi#' "$R/usr/bin/q2steam"
+# "Desktop" in Steam's list of programs: WAYLAND_DISPLAY is there but empty, and KWin then looks for a Wayland screen that does not exist
+sed -i 's#^export DISABLE_GAMESCOPE_WSI=1; unset ENABLE_GAMESCOPE_WSI$#[ -n "${WAYLAND_DISPLAY:-}" ] || unset WAYLAND_DISPLAY\n&#' "$R/usr/bin/q2steam"
+[ "$(grep -cE '^if \[ -S "/run/user/\$UIDN/bus|^\[ -n "\$\{WAYLAND_DISPLAY' "$R/usr/bin/q2steam")" = 2 ] || { echo "q2steam has changed: bus or Desktop fix does not fit"; exit 1; }
+# now that Steam reaches steamos-manager: no factory reset, formatting, BIOS or dock updates from its menu (they run as root; this is not a Steam Deck)
+install -m644 "$P/base/files/platform.toml" "$R/usr/share/steamos-manager/platform.toml"
 for l in bin lib sbin; do [ -L "$R/$l" ] || { echo "/$l is no longer a link to /usr: this disk would not start"; exit 1; }; done
 echo "root filesystem ready"

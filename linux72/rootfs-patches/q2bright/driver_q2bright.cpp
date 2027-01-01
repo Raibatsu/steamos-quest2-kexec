@@ -44,6 +44,15 @@ static void *screen(void *)
 	}
 	return 0;
 }
+// The two ends of "System Profile" in Steam's Performance tab; without these names the slider is missing.  "Performance" is our automatic one (q2power).
+static void profiles()
+{
+	static const char *const keys[] = { "performanceSteamOSManagerCustomProfile", "powersaveSteamOSManagerCustomProfile" }, *const names[] = { "Balanced", "Powersave" };
+	char b[64]; EVRSettingsError e;
+	for (int i = 0; i < 2; i++) { b[0] = 0; e = VRSettingsError_None; g_set->GetString(k_pch_SteamVR_Section, keys[i], b, sizeof b, &e); if (strcmp(b, names[i])) g_set->SetString(k_pch_SteamVR_Section, keys[i], names[i], &e); }
+	b[0] = 0; e = VRSettingsError_None; g_set->GetString(k_pch_SteamVR_Section, "performanceProfile", b, sizeof b, &e);
+	if (strcmp(b, names[0]) && strcmp(b, names[1])) g_set->SetString(k_pch_SteamVR_Section, "performanceProfile", names[0], &e);
+}
 class Provider : public IServerTrackedDeviceProvider {
 	int frames = 0; bool told = false;
 	template <class T> bool prop(ETrackedDeviceProperty p, T v, PropertyTypeTag_t tag)
@@ -58,7 +67,7 @@ public:
 		g_log = (IVRDriverLog *)c->GetGenericInterface(IVRDriverLog_Version, &e); g_host = (IVRServerDriverHost *)c->GetGenericInterface(IVRServerDriverHost_Version, &e);
 		g_props = (IVRProperties *)c->GetGenericInterface(IVRProperties_Version, &e); g_set = (IVRSettings *)c->GetGenericInterface(IVRSettings_Version, &e);
 		if (!g_host || !g_props || !g_set) return VRInitError_Init_InterfaceNotFound;
-		unsigned long th; g_run = 1; pthread_create(&th, 0, screen, 0);
+		unsigned long th; g_run = 1; pthread_create(&th, 0, screen, 0); profiles();
 		return VRInitError_None;
 	}
 	void Cleanup() override { g_run = 0; q2ts t = { 0, 120000000 }; nanosleep(&t, 0); }
