@@ -396,6 +396,8 @@
 			reg = <0x1000>;
 			io-channels = <&pm8150b_adc ADC5_USB_IN_V_16>, <&pm8150b_adc ADC5_USB_IN_I>, <&pm8150b_adc ADC5_VBAT_SNS>;
 			io-channel-names = "usbin_v", "usbin_i", "vbat";
+			interrupts = <0x2 0x15 0x05 IRQ_TYPE_EDGE_RISING>;	/* a USB-C plug was attached or removed */
+			orientation-switch = <&usb_1_qmpphy>;			/* to be told which way round it is */
 		};
 	};
 

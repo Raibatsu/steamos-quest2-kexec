@@ -10,22 +10,27 @@
  *     current / float voltage are inside the limits of the Quest 2 battery profile (Horizon's device tree: 4.40 V max, 1820 mA fast charge),
  *   - lets userspace inhibit charging (charge_behaviour) and change the float voltage inside 4.00..4.40 V (voltage_max): Horizon leaves it at about 4.10 V (a longevity
  *     limit), which is why a battery near 75-80 % does not charge.
+ *   - tells the USB 3 PHY which way round the USB-C plug is (nothing else here knows): in the wrong one USB only runs at USB 2 speed.
  * It never touches the input current limit, the fast-charge current, JEITA or the battery profile. Register map: Meta's smb5-reg.h (Quest 2 kernel source).
  *
  * Device tree (a child of the PM8150B pmic node, SID 2):
  *	charger@1000 { compatible = "oculus,quest2-charger"; reg = <0x1000>;
  *		io-channels = <&pm8150b_adc ADC5_USB_IN_V_16>, <&pm8150b_adc ADC5_USB_IN_I>, <&pm8150b_adc ADC5_VBAT_SNS>;
- *		io-channel-names = "usbin_v", "usbin_i", "vbat"; };
+ *		io-channel-names = "usbin_v", "usbin_i", "vbat";
+ *		interrupts = <0x2 0x15 0x05 IRQ_TYPE_EDGE_RISING>;	(a plug was attached or removed)
+ *		orientation-switch = <&usb_1_qmpphy>; };
  */
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/iio/consumer.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/usb/typec_mux.h>
 #include <linux/workqueue.h>
 
 #define CHGR_STATUS_1		0x1006		/* [2:0] charge state */
@@ -37,6 +42,7 @@
 #define POWER_PATH_STATUS	0x110b		/* bit0 valid input, bit4 USB path, bit6 USB suspended */
 #define APSD_RESULT_STATUS	0x1308		/* bit0 SDP, bit1 OCP, bit2 CDP, bit3 DCP, bit4 float */
 #define USBIN_PLUGIN_RT_STS	0x1310		/* bit4: USB input plugged in */
+#define TYPEC_MISC_STATUS	0x150b		/* bit0 plug attached, bit1 plug reversed (CC2) */
 #define WDOG_PET		0x1643		/* bit0: pet the charger watchdog; unpetted, it disables charging (BITE_WDOG_DISABLE_CHARGING) */
 #define USBIN_CMD_IL		0x1340		/* bit0: suspend the USB input (left set by the shutdown from Horizon) */
 #define USBIN_CURRENT_LIMIT	0x1370		/* 50 mA / step */
@@ -64,6 +70,8 @@ struct q2chg {
 	struct power_supply *usb, *bat;
 	struct delayed_work work;
 	struct mutex lock;
+	struct typec_switch *sw;
+	enum typec_orientation plug;
 	int behaviour;			/* POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO or _INHIBIT_CHARGE */
 	int edge_tries;
 	unsigned int tick;
@@ -163,11 +171,46 @@ static void q2chg_apply(struct q2chg *c)
 	mutex_unlock(&c->lock);
 }
 
+/* Pass the direction of the USB-C plug on to the USB 3 PHY. Right after plugging in, so before the PC looks for USB 3. */
+static void q2chg_plug(struct q2chg *c)
+{
+	enum typec_orientation o;
+	unsigned int v;
+	int ret;
+
+	if (!c->sw)
+		return;
+	mutex_lock(&c->lock);
+	if (rd(c, TYPEC_MISC_STATUS, &v) || !(v & BIT(0)))
+		goto out;
+	o = (v & BIT(1)) ? TYPEC_ORIENTATION_REVERSE : TYPEC_ORIENTATION_NORMAL;
+	if (o == c->plug)
+		goto out;
+	ret = typec_switch_set(c->sw, o);
+	if (!ret)
+		c->plug = o;
+	dev_info(c->dev, "USB-C plug is %s (%d)\n", o == TYPEC_ORIENTATION_REVERSE ? "reversed" : "normal", ret);
+out:
+	mutex_unlock(&c->lock);
+}
+
+static irqreturn_t q2chg_plug_irq(int irq, void *data)
+{
+	q2chg_plug(data);
+	return IRQ_HANDLED;
+}
+
+static void q2chg_put_switch(void *sw)
+{
+	typec_switch_put(sw);
+}
+
 static void q2chg_work(struct work_struct *w)
 {
 	struct q2chg *c = container_of(to_delayed_work(w), struct q2chg, work);
 
 	regmap_write(c->rm, WDOG_PET, 1);
+	q2chg_plug(c);		/* in case the interrupt came too early or is missing */
 	if (!(++c->tick % 3))
 		q2chg_apply(c);
 	if (!(c->tick % 5))
@@ -308,6 +351,7 @@ static int q2chg_probe(struct platform_device *pdev)
 	struct power_supply_config cfg = {};
 	struct q2chg *c;
 	unsigned int st, fv, fcc;
+	int irq, ret;
 
 	c = devm_kzalloc(dev, sizeof(*c), GFP_KERNEL);
 	if (!c)
@@ -334,6 +378,21 @@ static int q2chg_probe(struct platform_device *pdev)
 	dev_info(dev, "charger: state %u, float voltage %d uV, fast-charge %u uA (as left by Horizon)\n", st & STATUS_MASK,
 		 FV_BASE_UV + fv * UV_PER_FV_STEP, (unsigned int)(fcc * UA_PER_ICL_STEP));
 	platform_set_drvdata(pdev, c);
+
+	c->sw = fwnode_typec_switch_get(dev_fwnode(dev));
+	if (IS_ERR(c->sw))
+		return dev_err_probe(dev, PTR_ERR(c->sw), "no access to the USB 3 PHY\n");
+	if (c->sw) {
+		ret = devm_add_action_or_reset(dev, q2chg_put_switch, c->sw);
+		if (ret)
+			return ret;
+		q2chg_plug(c);
+		irq = platform_get_irq_optional(pdev, 0);
+		if (irq == -EPROBE_DEFER)
+			return irq;
+		if (irq > 0 && devm_request_threaded_irq(dev, irq, NULL, q2chg_plug_irq, IRQF_ONESHOT, "quest2-usb-plug", c))
+			dev_warn(dev, "no interrupt for the USB-C plug\n");
+	}
 
 	cfg.drv_data = c;
 	c->usb = devm_power_supply_register(dev, &usb_desc, &cfg);
