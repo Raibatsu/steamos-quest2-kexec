@@ -82,6 +82,7 @@ Status: 2027-01-01, tested on one headset. Steam's menu works in VR and the firs
 | Memory | 5.4 GB of the headset's 6 GB, plus a swap file. About 0.6 GB of that arrives shortly after SteamVR has started (`q2ram` shows it) |
 | Sleep | ✅ The headset sleeps one minute after you take it off (`q2sleep after <seconds>`, 0 = never) and wakes up when you put it on. Steam, SteamVR and games are paused where they are, downloads too. It uses about 1.3 W instead of 8 W. Head and controller tracking continue after waking up. Not yet tested with a game |
 | Microphone | ✅ Working, without echo cancelling |
+| Streaming from a PC | 🔄 The chip's video decoder works (about 200 pictures per second at 3840x2048). Streaming itself is not tested yet |
 
 ## How it works
 

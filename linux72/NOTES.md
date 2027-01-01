@@ -561,3 +561,12 @@ Measured step by step on the headset (MemTotal). Horizon itself has 5832 MB; the
   That was not what broke the tab: "Cannot read properties of undefined (reading 'toString')" came from the refresh rate slider, whose list (`Prop_DisplayAvailableFrameRates_Float_Array`) was empty. `patch_hmdrates.py` makes the headset driver report the current rate (72).
   Patched in the binary because the port's driver source is newer than its binary (different head prediction). Checked by opening the tab through Steam's debug port (`.cef-enable-remote-debugging`, removed again).
 - **Wrong battery values.** UPower listed two batteries: the gauge (`bq27z561-0`) and our charger driver `quest2-charger` with 0 %. The port hid the charger from UPower under its 4.19 name; now under the new one (`upower.service.d/q2-onebattery.conf`).
+
+## Streaming from a PC: the chip's video decoder (2027-01-01)
+- SteamVR's streaming program (`tools/vrlink/bin/linuxarm64/vrlink`) decodes HEVC only through V4L2 and quits after about 15 s without a decoder. It needs the `venus` driver: only that one has the DISPLAY_DELAY controls, `iris` does not.
+- `drivers/q2video`: Linux' own venus driver as modules, plus `q2videoon`, which switches the device tree node on. The firmware is the headset's own (`venus.mdt`, signed by Oculus). `q2-video.service` loads them; off: `/var/lib/q2/novideo`.
+  Tested: 3840x2048 HEVC at about 200 frames per second (450 frames in 2.3 s), the first 40 pictures identical to the PC's decoding.
+- **The firmware started but never answered (probe -110).** The hypervisor keeps eight SMMU context banks for protected streams and silently ignores it when one of them is given to another device: bank 28 left the decoder without translation (S2CR stayed 0x49).
+  Three of the compute DSP's contexts had the same problem. `patches/smmu-secure-banks.patch` finds these banks when the SMMU starts and never hands them out. `venus.patch` checks the SMMU and refuses to start the decoder without translation.
+- `q2desktop` closes `/dev/video*` at every start, because Steam's browser probing the decoder without its firmware killed the old kernel. The decoder is now left out (`patches/q2desktop-decoder.patch`, `72-q2-video-decoder.rules`).
+- SteamOS mounts an overlay over `/etc` after systemd has read its units. Units added on the running system therefore do not start at boot; put them into the lower layer (`mount --bind / /mnt`, then `/mnt/etc/...`). `finish.sh` writes there anyway.

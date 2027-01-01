@@ -1,0 +1,2 @@
+# q2desktop closes all video devices (71-q2-novideo.rules, they are the cameras); Steam may use the video decoder
+SUBSYSTEM=="video4linux", ATTR{name}=="qcom-venus-decoder", GROUP="video", MODE="0660"

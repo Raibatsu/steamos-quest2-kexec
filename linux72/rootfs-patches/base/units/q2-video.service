@@ -1,0 +1,13 @@
+[Unit]
+Description=Quest 2: video decoder
+After=systemd-udevd.service
+Before=steam-video-codec-setup.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=20
+ExecStart=/usr/bin/q2video
+
+[Install]
+WantedBy=multi-user.target

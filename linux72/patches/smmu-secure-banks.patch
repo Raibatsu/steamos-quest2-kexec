@@ -1,0 +1,29 @@
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -554,6 +554,26 @@ static int qcom_smmu_cfg_probe(struct arm_smmu_device *smmu)
+ 			smmu->s2crs[i].type = S2CR_TYPE_BYPASS;
+ 			smmu->s2crs[i].privcfg = S2CR_PRIVCFG_DEFAULT;
+ 			smmu->s2crs[i].cbndx = 0xff;
++
++			/*
++			 * Quest 2: the hypervisor keeps some streams on context banks of its own and ignores writes to them. It also
++			 * ignores it when one of those banks is given to another stream, which is then left without translation.
++			 * So see which entries do not take the value that the reset writes anyway, and keep away from their banks.
++			 */
++			if (!qsmmu->bypass_quirk)
++				continue;
++			reg = FIELD_PREP(ARM_SMMU_S2CR_TYPE, S2CR_TYPE_TRANS) |
++			      FIELD_PREP(ARM_SMMU_S2CR_CBNDX, qsmmu->bypass_cbndx) |
++			      FIELD_PREP(ARM_SMMU_S2CR_PRIVCFG, S2CR_PRIVCFG_DEFAULT);
++			arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_S2CR(i), reg);
++			reg = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_S2CR(i));
++			if (FIELD_GET(ARM_SMMU_S2CR_TYPE, reg) == S2CR_TYPE_TRANS &&
++			    FIELD_GET(ARM_SMMU_S2CR_CBNDX, reg) != qsmmu->bypass_cbndx &&
++			    FIELD_GET(ARM_SMMU_S2CR_CBNDX, reg) < smmu->num_context_banks) {
++				set_bit(FIELD_GET(ARM_SMMU_S2CR_CBNDX, reg), smmu->context_map);
++				dev_info(smmu->dev, "stream %x keeps context bank %lu (S2CR %08x)\n", smmu->smrs[i].id,
++					 (unsigned long)FIELD_GET(ARM_SMMU_S2CR_CBNDX, reg), reg);
++			}
+ 		}
+ 	}
+ 

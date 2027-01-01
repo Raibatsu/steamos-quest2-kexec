@@ -1,0 +1,157 @@
+--- a/core.c
++++ b/core.c
+@@ -383,6 +383,38 @@
+ static void venus_remove_dynamic_nodes(struct venus_core *core) {}
+ #endif
+ 
++/*
++ * The decoder works with addresses that the SMMU translates.  Without translation its firmware would read and write random memory,
++ * so look at what the SMMU really has for the stream 0x2100 before starting it.
++ */
++static bool venus_translated(struct device *dev)
++{
++	void __iomem *b = ioremap(0x15000000, 0x100000);
++	bool ok = false;
++	int i, j;
++
++	if (!b)
++		return false;
++	for (i = 0; i < 87; i++) {
++		u32 smr = readl(b + 0x800 + 4 * i), s2 = readl(b + 0xc00 + 4 * i), sctlr;
++
++		if (!(smr & BIT(31)) || (smr & 0x7bff) != 0x2100)
++			continue;
++		sctlr = readl(b + 0x80000 + 0x1000 * (s2 & 0xff));
++		ok = ((s2 >> 16) & 3) == 0 && (sctlr & 1);
++		/* a bank that another stream uses, such as the decoder's protected ones, is not ours */
++		for (j = 0; j < 87; j++) {
++			u32 other = readl(b + 0xc00 + 4 * j);
++
++			if (j != i && (readl(b + 0x800 + 4 * j) & BIT(31)) && (other & 0xff) == (s2 & 0xff))
++				ok = false;
++		}
++		dev_info(dev, "stream %d: SMR %08x S2CR %08x SCTLR %x\n", i, smr, s2, sctlr);
++	}
++	iounmap(b);
++	return ok;
++}
++
+ static int venus_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -395,6 +427,11 @@
+ 
+ 	core->dev = dev;
+ 
++	if (!venus_translated(dev)) {
++		dev_err(dev, "not started: the SMMU does not translate for it\n");
++		return -EIO;
++	}
++
+ 	core->base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(core->base))
+ 		return PTR_ERR(core->base);
+@@ -1001,7 +1038,7 @@
+ 	.enc_nodename = "video-encoder",
+ };
+ 
+-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
++#if 1
+ static const struct freq_tbl sm8250_freq_table[] = {
+ 	{ 0, 444000000 },
+ 	{ 0, 366000000 },
+@@ -1055,6 +1092,10 @@
+ 	.vmem_size = 0,
+ 	.vmem_addr = 0,
+ 	.dma_mask = 0xe0000000 - 1,
++	.cp_start = 0,
++	.cp_size = 0x25800000,
++	.cp_nonpixel_start = 0x1000000,
++	.cp_nonpixel_size = 0x24800000,
+ 	.fwname = "qcom/vpu-1.0/venus.mbn",
+ 	.dec_nodename = "video-decoder",
+ 	.enc_nodename = "video-encoder",
+@@ -1186,7 +1227,7 @@
+ 	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
+ 	{ .compatible = "qcom,sdm845-venus", .data = &sdm845_res, },
+ 	{ .compatible = "qcom,sdm845-venus-v2", .data = &sdm845_res_v2, },
+-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
++#if 1
+ 	{ .compatible = "qcom,sc7280-venus", .data = &sc7280_res, },
+ 	{ .compatible = "qcom,sm8250-venus", .data = &sm8250_res, },
+ #endif
+--- a/core.h
++++ b/core.h
+@@ -54,7 +54,7 @@
+ 	VPU_VERSION_AR50,
+ 	VPU_VERSION_AR50_LITE,
+ 	VPU_VERSION_IRIS1,
+-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
++#if (1)
+ 	VPU_VERSION_IRIS2,
+ 	VPU_VERSION_IRIS2_1,
+ #endif
+@@ -535,7 +535,7 @@
+ #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)
+ #define IS_V3(core)	((core)->res->hfi_version == HFI_VERSION_3XX)
+ #define IS_V4(core)	((core)->res->hfi_version == HFI_VERSION_4XX)
+-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
++#if (1)
+ #define IS_V6(core)	((core)->res->hfi_version == HFI_VERSION_6XX)
+ #else
+ #define IS_V6(core)	(((void)(core), 0))
+@@ -544,7 +544,7 @@
+ #define IS_AR50(core)		((core)->res->vpu_version == VPU_VERSION_AR50)
+ #define IS_AR50_LITE(core)	((core)->res->vpu_version == VPU_VERSION_AR50_LITE)
+ #define IS_IRIS1(core)		((core)->res->vpu_version == VPU_VERSION_IRIS1)
+-#if (!IS_ENABLED(CONFIG_VIDEO_QCOM_IRIS))
++#if (1)
+ #define IS_IRIS2(core)		((core)->res->vpu_version == VPU_VERSION_IRIS2)
+ #define IS_IRIS2_1(core)	((core)->res->vpu_version == VPU_VERSION_IRIS2_1)
+ #else
+--- a/hfi.c
++++ b/hfi.c
+@@ -47,6 +47,7 @@
+ 	}
+ }
+ 
++void venus_hfi_report(struct venus_core *core);
+ int hfi_core_init(struct venus_core *core)
+ {
+ 	int ret = 0;
+@@ -64,6 +65,7 @@
+ 
+ 	ret = wait_for_completion_timeout(&core->done, TIMEOUT);
+ 	if (!ret) {
++		venus_hfi_report(core);
+ 		ret = -ETIMEDOUT;
+ 		goto unlock;
+ 	}
+--- a/hfi_venus.c
++++ b/hfi_venus.c
+@@ -1196,6 +1196,25 @@
+ 	return 0;
+ }
+ 
++void venus_hfi_report(struct venus_core *core);
++/* what the firmware says when it does not answer */
++void venus_hfi_report(struct venus_core *core)
++{
++	struct venus_hfi_device *hdev = to_hfi_priv(core);
++	struct hfi_sfr *sfr = hdev->sfr.kva;
++	unsigned int i;
++
++	dev_err(core->dev, "no answer: status %x irq %x mask %x, queues at %pad\n",
++		readl(core->cpu_cs_base + CPU_CS_SCIACMDARG0), readl(core->wrapper_base + WRAPPER_INTR_STATUS),
++		readl(core->wrapper_base + WRAPPER_INTR_MASK), &hdev->ifaceq_table.da);
++	for (i = 0; i < IFACEQ_NUM; i++)
++		dev_err(core->dev, "queue %u: read %u write %u\n", i, hdev->queues[i].qhdr->read_idx, hdev->queues[i].qhdr->write_idx);
++	if (sfr) {
++		sfr->data[ALIGNED_SFR_SIZE - sizeof(*sfr) - 1] = 0;
++		dev_err(core->dev, "firmware: %s\n", sfr->data);
++	}
++}
++
+ static int venus_core_deinit(struct venus_core *core)
+ {
+ 	struct venus_hfi_device *hdev = to_hfi_priv(core);

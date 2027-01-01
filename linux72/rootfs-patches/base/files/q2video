@@ -1,0 +1,9 @@
+#!/bin/sh
+# The chip's video decoder (/dev/video*, "qcom-venus-decoder"): SteamVR's streaming from a PC needs it. Off: touch /var/lib/q2/novideo
+# Needs the kernel with smmu-secure-banks.patch; venus.patch checks the SMMU before starting. The modules only fit the kernel they were built with.
+D=/usr/lib/q2video
+[ -e /var/lib/q2/novideo ] && exit 0
+[ -e /proc/device-tree/soc@0/video-codec@aa00000 ] && [ -e /usr/lib/firmware/venus.b19 ] || { echo "no decoder or no firmware"; exit 0; }
+for m in v4l2-mem2mem videobuf2-dma-contig videocc-sm8250 venus-core venus-dec q2videoon; do
+  grep -q "^$(echo $m | tr - _) " /proc/modules || insmod $D/$m.ko || { echo "$m does not load"; exit 1; }
+done

@@ -1,0 +1,11 @@
+--- a/usr/bin/q2desktop
++++ b/usr/bin/q2desktop
+@@ -74,7 +74,7 @@
+ L "dma-buf: $(ls -l /dev/ion /dev/dma_heap 2>&1 | tr -s ' ' | tr '\n' '|' | cut -c1-200)"
+ # hardware video decoder: when Steam's web UI probes it, the kernel tries to boot the "venus" video core without its firmware;
+ # desk-54 died right there.  Keep it root-only so Steam's browser decodes video in software instead.
+-for v in /dev/video*; do [ -e "$v" ] && chmod 600 "$v"; done
++for v in /dev/video*; do [ -e "$v" ] && ! grep -qs venus "/sys/class/video4linux/$(basename "$(readlink -f "$v")")/name" && chmod 600 "$v"; done  # q2video starts it with its firmware
+ echo 'SUBSYSTEM=="video4linux", MODE="0600"' > /etc/udev/rules.d/71-q2-novideo.rules
+ # crash memory from the previous boot (if the kernel keeps one)
+ mkdir -p /sys/fs/pstore 2>/dev/null; mount -t pstore pstore /sys/fs/pstore 2>/dev/null

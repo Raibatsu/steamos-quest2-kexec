@@ -108,6 +108,7 @@ step_kernel() {
   quiet kernel git apply "$L72/patches/dpu-sharpen.patch"
   quiet kernel git apply "$L72/patches/dma-ram-check.patch"
   quiet kernel git apply "$L72/patches/late-ram.patch"
+  quiet kernel git apply "$L72/patches/smmu-secure-banks.patch"
   cp "$L72"/dts/* $Q/
   cp "$L72/hollywood-kexec.config" arch/arm64/configs/
   cp "$L72/drivers/panel-oculus-hollywood-jdi.c" drivers/gpu/drm/panel/
@@ -125,6 +126,8 @@ step_kernel() {
   local o; for o in CHARGER_QUEST2 SND_SOC_CM710X ATH11K_PCI BLK_DEV_NBD BTRFS_FS REGULATOR_QCOM_PM8150L_LCDB; do grep -q "^CONFIG_$o=y" "$O/.config" || die "kernel option $o is missing from the configuration"; done
   quiet kernel "${M[@]}" -j"$JOBS" Image qcom/sm8250-oculus-hollywood-kexec.dtb
   cp "$O/arch/arm64/boot/Image" "$Q2_BOOT_DIR/Image-linux72"; cp "$O/$Q/sm8250-oculus-hollywood-kexec.dtb" "$Q2_BOOT_DIR/"
+  quiet kernel "${M[@]}" modules_prepare
+  quiet kernel env JOBS="$JOBS" bash "$L72/drivers/q2video/build.sh" "$S" "$O" "$W/build/q2video" "$W/tools/q2video"
   cd "$W"; finished kernel "$k"
 }
 
