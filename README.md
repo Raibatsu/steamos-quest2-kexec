@@ -61,7 +61,7 @@ If the headset has less space free, the file gets smaller by itself. `Q2_DISK_GB
 
 ## What works
 
-Status: 2026-12-31, tested on one headset. Steam's menu works in VR and the first PC game (Celeste) runs.
+Status: 2027-01-01, tested on one headset. Steam's menu works in VR and the first PC game (Celeste) runs.
 
 | Part | Status |
 | :--- | :--- |
@@ -70,6 +70,7 @@ Status: 2026-12-31, tested on one headset. Steam's menu works in VR and the firs
 | SteamVR and Steam's menu | 🔄 Usable at 72 Hz, but it still stutters, mostly when memory runs short. The picture is drawn at 75% size and enlarged by the screen hardware |
 | Games | 🔄 Celeste runs. Others are untested. SteamVR crashed once shortly after a game start; cause unknown |
 | Refresh rate | ✅ 72 and 90 Hz. ❌ 120 Hz: the screen stays black, so it is switched off for now |
+| Brightness | ✅ With the slider in Steam's menu |
 | GPU, all 8 CPU cores, fan | ✅ The GPU can run at 670 MHz instead of Quest OS' limit of 587: `q2gpu mhz 670` in `./quest2.sh shell` (`q2gpu` shows all choices) |
 | Head and controller tracking | ✅ Position and rotation, by Meta's own tracker, which runs from the headset's own system partitions |
 | Lens distance | ✅ The eye distance follows the lenses (58, 63 or 68 mm). Teach it once: put the lenses at position 1 and run `q2lens set 1` in `./quest2.sh shell`, then the same for 2 and 3. The lens correction for a new position starts with the next SteamVR start |

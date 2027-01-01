@@ -153,7 +153,7 @@ step_module() {
 }
 
 step_stage1() { # busybox, the small ARM tools and the RAM disk
-  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c linux72/patches/steamvr-layer-sharpen.patch)$BUSYBOX_SHA$(headset_files)
+  local k; k=$(key linux72/stage1/init linux72/tools/q2kexec.c linux72/tools/q2dm.c linux72/tools/q2pin.c linux72/tools/q2map.h linux72/tools/q2camlive-mask-init.patch linux72/rootfs-patches/island/host.c linux72/rootfs-patches/island/shim.c linux72/rootfs-patches/q2bright/driver_q2bright.cpp linux72/patches/steamvr-layer-sharpen.patch)$BUSYBOX_SHA$(headset_files)
   fresh stage1 "$k" && return 0
   say "Building the start-up RAM disk and tools"; rm -f "$W/logs/stage1.log"
   local BB=$W/build/busybox T=$W/tools S=$W/build/stage1 C=$W/build/q2cam p
@@ -185,6 +185,11 @@ step_stage1() { # busybox, the small ARM tools and the RAM disk
   A=(clang --target=aarch64-linux-gnu -O2 -mno-outline-atomics -fPIC -shared -nostdlib -ffreestanding -fno-stack-protector -fvisibility=hidden -fuse-ld=lld -Wl,-s)
   quiet stage1 "${A[@]}" -Wl,-soname,libc.so.6 -o "$V/libc.so.6" "$V/libcstub.c"
   quiet stage1 "${A[@]}" -I"$W/src/vulkan-headers/include" -Wl,-soname,libq2vrdisplay.so -o "$T/libq2vrdisplay.so" "$V/q2vrdisplay.c" "$V/libc.so.6"
+  # the small SteamVR driver behind Steam's brightness slider
+  local H=$W/src/port-$PORT_KERNEL_REV/image/src/hmd
+  echo 'void strcmp(){} void vsnprintf(){} void open(){} void close(){} void write(){} void nanosleep(){} void pthread_create(){} void memcpy(){} void memset(){}' > "$V/brightstub.c"
+  quiet stage1 "${A[@]}" -w -Wl,-soname,libc.so.6 -o "$V/brightstub.so" "$V/brightstub.c"
+  quiet stage1 "${A[@]}" -x c++ -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -I"$H/stub" -I"$H" -Wl,-soname,driver_q2bright.so -o "$T/driver_q2bright.so" "$L72/rootfs-patches/q2bright/driver_q2bright.cpp" -x none "$V/brightstub.so"
   cp "$T/busybox" "$T/q2kexec" "$T/q2dm" "$S/bin/"; cp "$W"/ramdisk/usr/share/q2fw/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"
   if [ -d "$W/firmware/headset" ]; then     # better: the versions this headset came with
     cp "$W"/firmware/headset/a650_{sqe.fw,gmu.bin} "$S/lib/firmware/qcom/"; cp "$W"/firmware/headset/a650_zap.* "$S/lib/firmware/qcom/sm8250/hollywood/"

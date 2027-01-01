@@ -17,6 +17,8 @@ sed -i 's/^  sleep 5$/  sleep 15/' "$R/usr/bin/q2vraffinity"; sed -i 's/^  sleep
 # the loop that waits for SteamVR to end searched all processes every second; now it looks at the one it knows
 sed -i 's/^  pgrep -u \$U -x vrserver >\/dev\/null || {/  [ "$(cat "\/proc\/${VSP:-0}\/comm" 2>\/dev\/null)" = vrserver ] || VSP=$(pgrep -o -u $U -x vrserver) || {/' "$R/usr/bin/q2vrtest"
 install -m 755 "$B/libq2vrdisplay.so" "$R/usr/share/q2vr/"    # with sharpening (q2picture)
+# Steam's brightness slider in VR
+install -D -m 755 "$B/driver_q2bright.so" "$R/opt/steamvr/drivers/q2bright/bin/linuxarm64/driver_q2bright.so"; install -m 644 "$P/q2bright/driver.vrdrivermanifest" "$R/opt/steamvr/drivers/q2bright/"
 # SteamVR menus in medium quality. In the Steam menu the compositor needs 9.5 ms of GPU time per frame with 1 or 2 and 12.1 ms with 3, which drops every third frame at 72 Hz
 mkdir -p "$R/var/lib/q2"; [ -e "$R/var/lib/q2/overlayq" ] || echo 2 > "$R/var/lib/q2/overlayq"
 # 72 Hz gives the GPU 13.9 ms per frame, which leaves room for a sharper picture: 1620x1736 per eye instead of 1440x1542 costs about 0.6 ms
@@ -37,6 +39,7 @@ mkdir -p "$U/multi-user.target.wants" "$U/sysinit.target.wants"
 for f in "$P"/base/units/*.service "$P"/camera/*.service "$P"/radios/*.service; do rm -f "$U/${f##*/}"; install -m 644 "$f" "$U/"; done
 for u in audio camae camd ctltrack radios telnet usb0 kmsgudp acm-shell buttons headtrack autovr swap lens gpu perf sleep ram; do ln -sfn "../q2-$u.service" "$U/multi-user.target.wants/q2-$u.service"; done
 for u in usb0 kmsgudp acm-shell; do ln -sfn "../q2-$u.service" "$U/sysinit.target.wants/q2-$u.service"; done
+install -D -m 644 "$P/base/files/71-q2-backlight.rules" "$R/etc/udev/rules.d/71-q2-backlight.rules"
 rm -f "$U"/multi-user.target.wants/q2-{vr,desktop}.service    # started by quest2.sh or q2-autovr
 
 rm -f "$R/usr/bin/q2offbutton" "$U/q2-offbutton.service" "$U/multi-user.target.wants/q2-offbutton.service"    # now part of q2sleep
