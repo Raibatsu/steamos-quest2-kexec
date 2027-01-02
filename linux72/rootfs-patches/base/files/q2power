@@ -10,6 +10,7 @@ Web pages in Steam (the Store plays trailers for ever, also after it was left: a
 touched for a minute, and during a game until the Steam button is pressed.
 While a game runs, gamescope's default enlarging filter (SGSR) is replaced by plain scaling: then gamescope hands the game's picture to SteamVR as it is and
 needs no graphics time. Another filter chosen in the tab stays. Off: touch /var/lib/q2/keepfilter
+VR games are drawn in tiles (gmem), which is faster for them and slower for flat games. Off: touch /var/lib/q2/nogmem
 A manual GPU clock from the same tab wins.  Off: touch /var/lib/q2/nopower, then restart the service (fan and speeds go back to full)."""
 import glob, mmap, os, select, signal, struct, subprocess, sys, time
 CPU = '/sys/devices/system/cpu/cpufreq/policy%d/scaling_%s'; GPU = '/sys/class/devfreq/3d00000.gpu/max_freq'
@@ -19,6 +20,9 @@ STATE = '/run/q2power'; AWAKE_AFTER_INPUT = 8
 def read(f, d=''):
     try: return open(f).read().strip()
     except (OSError, ValueError): return d
+def readb(f):
+    try: return open(f, 'rb').read()
+    except OSError: return b''
 def write(f, v):
     if f and read(f) != str(v):
         try: open(f, 'w').write(str(v))
@@ -56,6 +60,18 @@ def plain_scaling():
                 subprocess.run(x + ['-f', a, '32c', '-set', a, '0'], capture_output=True, timeout=3, user=u); print('plain scaling in gamescope', flush=True)
         except (OSError, subprocess.SubprocessError) as x: print('scaling filter: %s' % x, flush=True)
         return
+
+def tiles():    # Mesa reads this file again while a game runs; it stays from one game to the next, so flat games must empty it
+    vr = None; f = None
+    for p in os.listdir('/proc'):
+        if not p.isdigit() or b'TU_DEBUG_FILE=' not in (e := readb('/proc/%s/environ' % p)) or b'SteamAppId=' not in e: continue
+        f = e.split(b'TU_DEBUG_FILE=')[1].split(b'\0')[0].decode(errors='replace')
+        if b'/vrclient.so' in readb('/proc/%s/maps' % p): vr = True; break
+    if not f: return
+    want = 'gmem' if vr and not os.path.exists('/var/lib/q2/nogmem') else ''; now = read(f, None)
+    if now in ('', 'gmem') and now != want:
+        try: d = os.open(f, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW); os.write(d, want.encode()); os.close(d); print('drawing: %s' % ('tiles (VR game)' if want else 'chosen by the driver'), flush=True)
+        except OSError as x: print('%s: %s' % (f, x), flush=True)
 
 class Hands:   # the Touch controllers' buttons, as the SteamVR driver reads them
     def __init__(self): self.m = None
@@ -112,7 +128,7 @@ def serve():
     pages = Pages(); touched = menu = time.monotonic()
     def end(*_): pages.go_on(); write(fan, 255); speeds(False, None); sys.exit(0)
     signal.signal(signal.SIGTERM, end); signal.signal(signal.SIGINT, end)
-    hands = Hands(); js = {}; used = time.monotonic(); next_look = 0; level = 255.0; playing = True; profile = 'Balanced'; manual = False; was = None; top = 587; next_filter = 0
+    hands = Hands(); js = {}; used = time.monotonic(); next_look = 0; level = 255.0; playing = True; profile = 'Balanced'; manual = False; was = None; top = 587; next_filter = next_tiles = 0
     while True:
         r = select.select(list(js), [], [], 0.25)[0]
         if r: time.sleep(0.1)    # a stick sends hundreds of events a second: take them together
@@ -135,6 +151,7 @@ def serve():
             t = hottest(); want = fan_for(t); level = want if want > level else max(want, level - 25); write(fan, round(level))    # up at once, down slowly
             playing = game(); profile = manager('PerformanceProfile') or profile; manual = manager('GpuPerformanceLevel') == 'manual'
             if manual: write(GPU, read(GPU.replace('max_freq', 'min_freq')))    # steamos-manager sets both to the chosen clock; undo what we wrote meanwhile
+            if playing and now >= next_tiles: next_tiles = now + 9; tiles()
             if playing and now >= next_filter: next_filter = now + 30; plain_scaling()    # Steam sets it again at times
             top = 670 if read('/var/lib/q2/gpumhz') == '670' else 587
             if now - touched > 60 and not starting or playing and now - menu > 60: pages.pause(3)
