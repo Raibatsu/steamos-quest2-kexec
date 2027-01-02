@@ -355,15 +355,18 @@ __attribute__((constructor)) static void te_init(void) { te_patch(); }
 // Linux 7.2's driver sends the older 3-byte version 1 header.  Newer libsyncboss builds then have no offset, reject every camera
 // shutter packet as "stale" and drop all camera frames.  So stream packets (sequence id 0) get the version 2 header here.  The offset
 // comes from the headset IMU packets (type 0x50, SyncBoss time in us first): smallest arrival delay of the last 1-2 s, moved
-// by at most 1 us per packet, so it never jumps; it starts over when the SyncBoss clock restarts.
-static long sb_off, sb_cur, sb_prev, sb_t0; static int sb_ok;
+// by at most 1 us per packet, so it never jumps; it starts over when the SyncBoss clock restarts, and when the packets stopped for
+// more than a second (sleep): the two clocks drift apart by about 30 ms per hour, and catching up at 1 us per packet left the
+// controllers untracked for 6 minutes after a night.
+static long sb_off, sb_cur, sb_prev, sb_t0, sb_mcu; static int sb_ok;
 static void sb_clock(const unsigned char *d)
 {
 	long mcu = 0; for (int i = 7; i >= 0; i--) mcu = mcu << 8 | d[i];
 	struct ts t; clock_gettime(1, &t); long now = t.s * 1000000 + t.ns / 1000, o = now - mcu;
 	if (mcu <= 0) return;
-	if (!sb_ok || o < sb_off - 100000 || o > sb_off + 1000000) {
-		if (sb_ok) emit(5, "q2clock", "SyncBoss clock restarted"); else emit(4, "q2clock", "SyncBoss clock offset found");
+	int paused = mcu - sb_mcu > 1000000; sb_mcu = mcu;      /* SyncBoss time, so packets that only arrive late do not count */
+	if (!sb_ok || paused || o < sb_off - 100000 || o > sb_off + 1000000) {
+		if (sb_ok) emit(5, "q2clock", paused ? "SyncBoss clock offset measured again after a pause" : "SyncBoss clock restarted"); else emit(4, "q2clock", "SyncBoss clock offset found");
 		sb_off = sb_cur = sb_prev = o; sb_t0 = now; sb_ok = 1; return;
 	}
 	if (now - sb_t0 > 1000000) { sb_prev = sb_cur; sb_cur = o; sb_t0 = now; }

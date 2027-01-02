@@ -515,6 +515,9 @@ Measured with dry runs (`tools/claim_sweep.sh`, `claim_one.sh`: claim, log, rele
   PipeWire's devices are suspended first, otherwise the last bit of sound could repeat. Processor cores stay on: taking them offline would drop the affinities set by `q2vraffinity`.
 - **Controllers after sleep:** the tracker drops them when it sleeps and takes them again only from a new source ("Received controller status from new source before old source death").
   So a process of its own (`q2islandhost hands`) holds them: `q2sleep` ends it first, the tracker unregisters both, and `q2island-inner` starts it again 3 s after waking up.
+- **Clock after a long sleep:** SyncBoss's clock drifts about 9 us per second against the headset's. `shim.c` follows it by at most 1 us per packet (1 ms per second), so after 11 h of sleep
+  the tracking data was 350 ms old at first and took 6 minutes to catch up ("Can't extrapolate more than a second", no controllers). It now measures the offset again whenever the packets had stopped for over a second.
+  To check: `state age avg` in `/var/log/q2/metapose.txt` is about 2.6 ms.
 - **Proximity sensor:** silent until the driver got its calibration (`PROX_PS_*` in Meta's persist partition, asked for as firmware files). `q2island-inner` copies them before the sensors service starts.
   `/dev/syncboss_powerstate0`, 11 bytes per message, byte 7: 2 = on the head, 3 = off.
 - **`-16` at the start is not always memory:** `freeze_processes` returns -EBUSY within 1-3 ms when a wakeup event arrived ("Freezing of tasks aborted"). The loader now tries up to 10 times.
