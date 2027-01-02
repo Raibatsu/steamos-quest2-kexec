@@ -657,3 +657,9 @@ Whole headset in Steam's menu at 72 Hz, USB input plus battery current; the test
 - Tested 3 times in a row: sound, both DSPs, Wi-Fi, tracker, SteamVR and all 5.6 GB come back. `q2restart check` tests everything but the jump, `q2restart quest` restarts into Quest OS, log in `/var/log/q2/restart.txt`.
 - Restart and shutdown waited 90 s for gamescope, which ignores SIGTERM once SteamVR is gone; `session-.scope.d/q2.conf` makes that 12 s. SteamOS answers again 20 s after it went down (was 110 s).
 - USB 3 with the plug either way round is confirmed with the built-in driver (5 Gbit/s after each flip).
+- **Bluetooth after a restart:** 1 of the first 4 restarts crashed after 2 minutes (`kernel_panic,hung`): the chip had been left on, did not answer the new kernel, and `unbind` in `q2radios` waited over 30 s for the driver's
+  retries. Never seen after a start from Quest OS (16 logs). Now `q2restart` unbinds it before the jump (0.1 s), and `q2radios` sets `hung_task_panic=0` while it rebinds. Quest OS keeps the crash log: `adb shell dumpsys dropbox --print SYSTEM_LAST_KMSG`, no root needed.
+- **Garbled picture whenever SteamVR was not drawing** (the same small block repeated everywhere; start-up text, fallback desktop, refresh rate changes): a full-size picture (1920x3664, not scaled) went through the DMA pipes
+  (sspp_8/9), which underrun in every frame here, at 72 and 90 Hz (99 of 99, `encoder-0/status`), and the DSC stream to the panel breaks. The VIG pipes (sspp_0/1), which SteamVR's scaled picture uses, have none, even at 1920x3662.
+  `patches/dpu-vig-first.patch` lets the driver take VIG first. Why the DMA pipes are too slow is unknown. The underrun counter stops about 6 frames after the last new picture, so a still picture shows only a few.
+- After a kernel update, `/usr/share/q2vr/boot/also-for` may list build IDs of older kernels with the same device tree; `q2restart` then accepts the newer `Image` from them.

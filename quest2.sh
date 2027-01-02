@@ -110,6 +110,7 @@ step_kernel() {
   quiet kernel git apply "$L72/patches/dma-ram-check.patch"
   quiet kernel git apply "$L72/patches/late-ram.patch"
   quiet kernel git apply "$L72/patches/smmu-secure-banks.patch"
+  quiet kernel git apply "$L72/patches/dpu-vig-first.patch"
   cp "$L72"/dts/* $Q/
   cp "$L72/hollywood-kexec.config" arch/arm64/configs/
   cp "$L72/drivers/panel-oculus-hollywood-jdi.c" drivers/gpu/drm/panel/

@@ -1,0 +1,21 @@
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+@@ -855,12 +855,15 @@
+ {
+ 	struct dpu_hw_sspp *hw_sspp = NULL;
+ 
+-	if (!reqs->scale && !reqs->yuv)
++	/*
++	 * VIG first: on the Quest 2 the DMA pipes underrun in every frame with a full-size
++	 * picture (960x3664 each), which garbles the DSC stream to the panel.
++	 */
++	hw_sspp = dpu_rm_try_sspp(rm, global_state, crtc, reqs, SSPP_TYPE_VIG);
++	if (!hw_sspp && !reqs->scale && !reqs->yuv)
+ 		hw_sspp = dpu_rm_try_sspp(rm, global_state, crtc, reqs, SSPP_TYPE_DMA);
+ 	if (!hw_sspp && !reqs->yuv)
+ 		hw_sspp = dpu_rm_try_sspp(rm, global_state, crtc, reqs, SSPP_TYPE_RGB);
+-	if (!hw_sspp)
+-		hw_sspp = dpu_rm_try_sspp(rm, global_state, crtc, reqs, SSPP_TYPE_VIG);
+ 
+ 	return hw_sspp;
+ }
