@@ -237,7 +237,7 @@ step_bundle() {
 servers_running() { pgrep -f 'nbd_server\.py' >/dev/null; }
 
 step_disk() {
-  local k e; k=$(key linux72/rootfs-patches)$(cat "$W/done/stage1")
+  local k e; k=$(key linux72/rootfs-patches)$(cat "$W/done/stage1" "$W/done/kernel" | tr -d "\n")
   [ -f "$Q2_DISK_IMG" ] && fresh disk "$k" && return 0
   servers_running && die "the headset may be using the SteamOS disk. Run '$0 stop' first"
   if [ ! -f "$Q2_DISK_IMG" ]; then
@@ -257,6 +257,7 @@ step_disk() {
   python3 -I "$L72/rootfs-patches/base/make_prep.py" "$W/src/port-$PORT_INIT_REV/image/src/init/init" "$W/build/prep.sh" || die "could not create the disk preparation script"
   rm -rf "$W/build/stage"; mkdir -p "$W/build/stage"
   cp -r "$L72/rootfs-patches" "$W/firmware" "$W/build/stage/"; cp -r "$W/tools" "$W/build/stage/bin"
+  mkdir -p "$W/build/stage/bin/boot"; cp "$Q2_BOOT_DIR/Image-linux72" "$W/build/stage/bin/boot/Image"; cp "$Q2_BOOT_DIR/initramfs-linux72.cpio.gz" "$W/build/stage/bin/boot/initramfs.cpio.gz"; cp "$Q2_BOOT_DIR/rootmap.slot" "$W/build/stage/bin/boot/"
   sudo bash "$L72/host/prepare_disk.sh" "$Q2_DISK_IMG" "$W/ramdisk" "$W/build/prep.sh" "$W/build/stage" > "$W/logs/prepare.log" 2>&1 || { tail -n 25 "$W/logs/prepare.log" >&2; die "preparing the disk failed; full log: $W/logs/prepare.log"; }
   finished disk "$k"
 }

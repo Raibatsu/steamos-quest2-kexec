@@ -1,0 +1,4 @@
+#!/bin/sh
+# systemd runs this last, with "reboot", "poweroff", ... Only a restart goes on into SteamOS (see q2restart)
+[ "$1" = reboot ] && exec /usr/bin/q2restart jump
+exit 0

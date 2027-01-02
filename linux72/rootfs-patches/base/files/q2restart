@@ -1,0 +1,87 @@
+#!/usr/bin/python3 -I
+# "Restart" in SteamOS starts SteamOS again. Without this the headset would restart into Quest OS, because Linux only lives in memory.
+#   q2restart load    run by q2-restart.service while SteamOS shuts down for a restart: puts the kernel and everything it needs in memory
+#   q2restart jump    run by systemd as the very last step (/usr/lib/systemd/system-shutdown/q2restart)
+#   q2restart check   does the same as "load", then forgets it again; changes nothing
+#   q2restart quest   restarts into Quest OS
+# The new Linux gets the device tree of this one (memory map, screen, start options) and the same place in memory. If anything here does not fit, nothing is
+# loaded and the normal restart goes on, which ends in Quest OS. Shutting down does not come through here. Log: /var/log/q2/restart.txt
+import os, re, shutil, struct, subprocess, sys, time
+B = '/usr/share/q2vr/boot'; W = '/run/q2restart'; SKIP = '/run/q2restart.quest'; MAP = 65536
+
+def log(m):
+    with open('/var/log/q2/restart.txt', 'a') as f: f.write('%s %s\n' % (time.strftime('%F %T'), m))
+    print(m, flush=True)
+def stop(m): log('not possible: %s. The headset restarts into Quest OS' % m); sys.exit(1)
+def read(p):
+    with open(p, 'rb') as f: return f.read()
+def run(*a): return subprocess.run(a, capture_output=True, text=True)
+
+def block_map():    # where the SteamOS file is on the internal storage, in the form q2pin writes it in Quest OS (linux72/tools/q2map.h)
+    r = run('dmsetup', 'table', 'q2root'); pos = 0; pieces = []
+    for l in r.stdout.splitlines():
+        a, n, kind, dev, off = l.split()
+        if kind != 'linear' or int(a) != pos: stop('unknown disk layout')
+        pieces.append('%d %d\n' % (int(off) * 512, int(n) * 512)); pos += int(n)
+    if not pieces: stop('SteamOS does not run from internal storage')
+    t = ('Q2MAP1 %d %d\n' % (pos * 512, len(pieces)) + ''.join(pieces)).encode(); h = 0xcbf29ce484222325
+    for c in t: h = (h ^ c) * 0x100000001b3 & 0xffffffffffffffff
+    t += b'END %016x\n' % h
+    if len(t) > MAP: stop('the disk has too many pieces')
+    return t.ljust(MAP, b'\0')
+
+def prop(fdt, node, name):    # value of one property of a top-level node of a device tree
+    st, strs = struct.unpack_from('>2I', fdt, 8); depth = 0; here = ''
+    while True:
+        tok, = struct.unpack_from('>I', fdt, st); st += 4
+        if tok == 1:
+            e = fdt.index(b'\0', st); depth += 1
+            if depth == 2: here = fdt[st:e].decode()
+            st = (e + 4) & ~3
+        elif tok == 2: depth -= 1
+        elif tok == 3:
+            n, s = struct.unpack_from('>2I', fdt, st); st += 8
+            if depth == 2 and here == node and fdt[strs + s:fdt.index(b'\0', strs + s)].decode() == name: return fdt[st:st + n]
+            st = (st + n + 3) & ~3
+        elif tok == 9: stop('the device tree has no %s/%s' % (node, name))
+
+def load():
+    if os.path.exists(SKIP): log('restart into Quest OS, as asked'); sys.exit(1)
+    try: image = read(B + '/Image'); rd = bytearray(read(B + '/initramfs.cpio.gz')); slot = int(read(B + '/rootmap.slot')) * 4096
+    except (OSError, ValueError) as e: stop('boot files: %s' % e)
+    # the device tree only fits the kernel it came with
+    note = read('/sys/kernel/notes'); n, d, t = struct.unpack_from('<3I', note)
+    if t != 3 or note[12 + n:12 + n + d] not in image: stop('the kernel in %s is not the one that is running' % B)
+    if slot + MAP > len(rd): stop('boot files do not fit together')
+    rd[slot:slot + MAP] = block_map(); fdt = read('/sys/firmware/fdt')
+    m = re.search(r'^\s*([0-9a-f]+)-[0-9a-f]+ : Kernel code', read('/proc/iomem').decode(), re.M)
+    off, size = struct.unpack_from('<2Q', image, 8); base = int(m[1], 16) - off
+    page = lambda v, a=4096: (v + a - 1) & ~(a - 1)
+    start = base + off + page(max(size, len(image))); end = page(start + page(len(rd)), 0x200000) + page(len(fdt)) + 4096    # as q2kexec lays it out
+    have = struct.unpack('>4I', prop(fdt, 'chosen', 'linux,initrd-start') + prop(fdt, 'chosen', 'linux,initrd-end'))
+    if have != (start >> 32, start & 0xffffffff, (start + len(rd)) >> 32, (start + len(rd)) & 0xffffffff): stop('another place in memory than at the start')
+    at = base
+    for a, n in sorted(struct.iter_unpack('>2Q', prop(fdt, 'memory@80000000', 'reg'))):
+        if a <= at < a + n: at = a + n
+    if at < end: stop('no room in memory')
+    shutil.rmtree(W, ignore_errors=True); os.mkdir(W, 0o700)
+    for name, data in (('initrd', rd), ('fdt', fdt)):
+        with open('%s/%s' % (W, name), 'wb') as f: f.write(data)
+    r = run('/usr/bin/q2kexec', '-l', '-B', '%x' % base, '-D', W + '/fdt', B + '/Image', W + '/initrd'); shutil.rmtree(W)
+    if r.returncode or read('/sys/kernel/kexec_loaded').strip() != b'1': stop('kexec: %s' % (r.stderr or r.stdout).strip())
+
+def jump():
+    if read('/sys/kernel/kexec_loaded').strip() != b'1': return
+    def say(m):
+        with open('/dev/kmsg', 'w') as f: f.write('<2>q2restart: %s\n' % m)
+    say('switching off the DSPs')
+    r = run('/usr/bin/insmod', '/usr/lib/q2video/q2dspoff.ko')
+    if r.returncode: say('q2dspoff: %s; restarting into Quest OS' % r.stderr.strip()); return
+    say('starting SteamOS again'); os.execv('/usr/bin/q2kexec', ['q2kexec', '-e'])
+
+what = sys.argv[1:] and sys.argv[1]
+if what == 'load': load(); log('loaded, SteamOS starts again')
+elif what == 'check': load(); run('/usr/bin/q2kexec', '-u'); print('ok: "Restart" will start SteamOS again')
+elif what == 'jump': jump()
+elif what == 'quest': open(SKIP, 'w').close(); os.execv('/usr/bin/systemctl', ['systemctl', 'reboot'])
+else: print('usage: q2restart [check | quest]'); sys.exit(2)

@@ -648,3 +648,12 @@ Whole headset in Steam's menu at 72 Hz, USB input plus battery current; the test
   in the middle of a stream, in which starting the output does nothing: "Broken pipe" and no picture until Steam Link gave up and began again. Fixed in `drivers/q2video/venus.patch` (`vdec_start_output`). The same order of calls in a test
   program: 0 pictures before, 108 of 108 after. Still open: how much of the delay (73 to 97 ms, `vrlink_aftm_*.csv` on the PC) came from it. To see more: `echo 3 > /sys/class/video4linux/video2/dev_debug`, dynamic debug for `venus_core`.
 - Idle menu: GPU limit 490 instead of 441 MHz. At 441 MHz 8 of 128 frames were lost, at 490 none.
+
+## Restart starts SteamOS again (2027-01-02)
+- `q2-restart.service` (wanted by `reboot.target` only) runs `q2restart load` late in the shutdown: kernel and RAM disk from `/usr/share/q2vr/boot`, the running kernel's own device tree unchanged, the same place in
+  memory, and the block map rebuilt from `dmsetup table q2root` (same checksum as `q2pin export` gives in Quest OS). systemd's last step (`/usr/lib/systemd/system-shutdown/q2restart`) jumps. Anything that does not fit: normal restart, Quest OS.
+- **The DSPs must be off before the jump** (`q2dspoff.ko`, `qcom_scm_pas_shutdown` for 18 and 1). Not through remoteproc: that takes the sound drivers down first. Not tried without it.
+- `/usr/share/q2vr/boot` must hold the running kernel (build ID is checked), so after installing another kernel in Quest OS's boot folder copy `Image`, `initramfs.cpio.gz` and `rootmap.slot` there too; otherwise Restart ends in Quest OS.
+- Tested 3 times in a row: sound, both DSPs, Wi-Fi, tracker, SteamVR and all 5.6 GB come back. `q2restart check` tests everything but the jump, `q2restart quest` restarts into Quest OS, log in `/var/log/q2/restart.txt`.
+- Restart and shutdown waited 90 s for gamescope, which ignores SIGTERM once SteamVR is gone; `session-.scope.d/q2.conf` makes that 12 s. SteamOS answers again 20 s after it went down (was 110 s).
+- USB 3 with the plug either way round is confirmed with the built-in driver (5 Gbit/s after each flip).

@@ -1,6 +1,6 @@
 # SteamOS on a locked Meta Quest 2 (Linux 7.2 via kexec)
 
-Run mainline Linux 7.2, SteamOS and SteamVR on a retail Quest 2 **without unlocking the bootloader and without flashing anything**. A kernel module loaded from a rooted Quest OS ("Horizon") replaces the running kernel in RAM. Restart the headset and you are back in normal Quest OS.
+Run mainline Linux 7.2, SteamOS and SteamVR on a retail Quest 2 **without unlocking the bootloader and without flashing anything**. A kernel module loaded from a rooted Quest OS ("Horizon") replaces the running kernel in RAM. Shut the headset down, turn it on again, and you are back in normal Quest OS.
 
 SteamOS can run from a disk file on your PC, or from one large file on the headset's own storage, next to your Quest data. With that file you can start it from an app, without a PC.
 
@@ -30,7 +30,7 @@ Once the quick start works, you can move SteamOS to the headset. Shut SteamOS do
 ./quest2.sh install   # copies SteamOS to the headset (a 64 GB file) and starts it from there
 ```
 
-After the next restart of the headset, with root again:
+After the headset has been off, with root again:
 
 ```bash
 ./quest2.sh app       # installs the app "SteamOS", which starts it without the PC
@@ -77,6 +77,7 @@ Status: 2027-01-01, tested on one headset. Steam's menu works in VR and the firs
 | Speakers | ✅ Working |
 | Volume and power buttons | ✅ The volume buttons change the volume. Power: a short press is sleep or wake up, holding it for 3 seconds shuts down |
 | Wi-Fi | ✅ Reconnects by itself after a restart |
+| Restart and shut down | ✅ "Restart" in Steam starts SteamOS again, without Quest OS or root. After "Shut down" the headset is off, and the next start is Quest OS. `q2restart quest` on the headset restarts into Quest OS |
 | Bluetooth | ✅ Starts; pairing is untested |
 | Battery life | 🔄 The menu uses about 6 W instead of 7.3: slow while nothing happens, full speed in games and after a button press, fan by temperature (`q2power`). Steam's Performance tab has the profiles Balanced, Powersave and Performance |
 | Charging and battery level | ✅ Charging works; the battery percentage is inaccurate |

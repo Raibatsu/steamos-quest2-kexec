@@ -20,6 +20,11 @@ install -m 755 "$B/libq2vrdisplay.so" "$R/usr/share/q2vr/"    # with sharpening 
 # the chip's video decoder, for streaming from a PC
 install -D -m 644 -t "$R/usr/lib/q2video" "$B"/q2video/*.ko; install -m 644 "$P/base/units/q2-video.service" "$U/"; ln -sfn ../q2-video.service "$U/multi-user.target.wants/q2-video.service"
 install -D -m 644 "$P/base/files/72-q2-video-decoder.rules" "$R/etc/udev/rules.d/72-q2-video-decoder.rules"
+# "Restart" starts SteamOS again: q2restart needs the boot files inside SteamOS
+install -m 755 "$P/base/files/q2restart" "$R/usr/bin/"; install -D -m 755 "$P/base/files/q2restart-jump" "$R/usr/lib/systemd/system-shutdown/q2restart"
+install -D -m 644 -t "$R/usr/share/q2vr/boot" "$B"/boot/{Image,initramfs.cpio.gz,rootmap.slot}
+mkdir -p "$U/reboot.target.wants"; ln -sfn ../q2-restart.service "$U/reboot.target.wants/q2-restart.service"
+install -D -m 644 "$P/base/files/session-stop.conf" "$U/session-.scope.d/q2.conf"
 # Steam's brightness slider in VR
 install -D -m 755 "$B/driver_q2bright.so" "$R/opt/steamvr/drivers/q2bright/bin/linuxarm64/driver_q2bright.so"; install -m 644 "$P/q2bright/driver.vrdrivermanifest" "$R/opt/steamvr/drivers/q2bright/"
 # SteamVR menus in medium quality. In the Steam menu the compositor needs 9.5 ms of GPU time per frame with 1 or 2 and 12.1 ms with 3, which drops every third frame at 72 Hz

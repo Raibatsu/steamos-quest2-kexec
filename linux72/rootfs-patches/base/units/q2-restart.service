@@ -1,0 +1,14 @@
+[Unit]
+Description=Quest 2: restart into SteamOS instead of Quest OS
+DefaultDependencies=no
+# everything that uses much memory or the DSPs has ended by then; the disk is still there
+After=q2-vr.service q2-desktop.service q2-steam.service q2-island.service q2-audio.service q2-ram.service user@1000.service NetworkManager.service
+Before=umount.target systemd-reboot.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+ExecStart=/usr/bin/q2restart load
+
+[Install]
+WantedBy=reboot.target
