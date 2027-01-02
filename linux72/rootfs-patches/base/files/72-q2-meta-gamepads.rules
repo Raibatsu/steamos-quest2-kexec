@@ -1,0 +1,4 @@
+# Meta's tracking service makes a gamepad for each Touch controller, but its sticks stay at 0, which games read as pushed fully up and left:
+# menus move by themselves (Owlboy ends up on "Exit game").  SteamVR gets the controllers another way, so games must not see these.
+# Before 73-seat-late.rules, which would give the user access.
+SUBSYSTEM=="input", ATTRS{id/vendor}=="2833", ATTRS{id/product}=="0160", ATTRS{name}=="Device 0x*", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT}="", TAG-="uaccess", MODE="0600", GROUP="root"

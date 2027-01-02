@@ -49,6 +49,7 @@ for u in audio camae camd ctltrack radios telnet usb0 kmsgudp acm-shell buttons 
 for u in usb0 kmsgudp acm-shell; do ln -sfn "../q2-$u.service" "$U/sysinit.target.wants/q2-$u.service"; done
 install -m 644 "$P/base/units/q2-hzwatch.path" "$U/"; ln -sfn ../q2-hzwatch.path "$U/multi-user.target.wants/q2-hzwatch.path"
 install -D -m 644 "$P/base/files/71-q2-backlight.rules" "$R/etc/udev/rules.d/71-q2-backlight.rules"
+install -D -m 644 "$P/base/files/72-q2-meta-gamepads.rules" "$R/etc/udev/rules.d/72-q2-meta-gamepads.rules"
 rm -f "$U"/multi-user.target.wants/q2-{vr,desktop}.service    # started by quest2.sh or q2-autovr
 
 rm -f "$R/usr/bin/q2offbutton" "$U/q2-offbutton.service" "$U/multi-user.target.wants/q2-offbutton.service"    # now part of q2sleep
