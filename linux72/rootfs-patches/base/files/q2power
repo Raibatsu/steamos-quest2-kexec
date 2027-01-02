@@ -8,6 +8,8 @@ Steam's performance profiles (Performance tab) choose how:
   Performance  full speed always
 Web pages in Steam (the Store plays trailers for ever, also after it was left: almost two processor cores) are paused when no controller was
 touched for a minute, and during a game until the Steam button is pressed.
+While a game runs, gamescope's default enlarging filter (SGSR) is replaced by plain scaling: then gamescope hands the game's picture to SteamVR as it is and
+needs no graphics time. Another filter chosen in the tab stays. Off: touch /var/lib/q2/keepfilter
 A manual GPU clock from the same tab wins.  Off: touch /var/lib/q2/nopower, then restart the service (fan and speeds go back to full)."""
 import glob, mmap, os, select, signal, struct, subprocess, sys, time
 CPU = '/sys/devices/system/cpu/cpufreq/policy%d/scaling_%s'; GPU = '/sys/class/devfreq/3d00000.gpu/max_freq'
@@ -40,6 +42,20 @@ def speeds(slow, gpu):
     for p in FULL:
         write(CPU % (p, 'max_freq'), (LOW if slow else FULL)[p]); write(CPU % (p, 'governor'), 'schedutil' if slow else 'performance')
     if gpu: write(GPU, gpu)
+
+def plain_scaling():
+    if os.path.exists('/var/lib/q2/keepfilter'): return
+    for p in os.listdir('/proc'):
+        if not p.isdigit() or read('/proc/%s/comm' % p) != 'steam': continue
+        try: e = dict(x.split('=', 1) for x in open('/proc/%s/environ' % p, errors='replace').read().split('\0') if '=' in x); u = os.stat('/proc/' + p).st_uid
+        except OSError: continue
+        if 'GAMESCOPE_WAYLAND_DISPLAY' not in e or 'DISPLAY' not in e: continue
+        a = 'GAMESCOPE_NEW_SCALING_FILTER'; x = ['xprop', '-display', e['DISPLAY'], '-root']
+        try:
+            if subprocess.run(x + [a], capture_output=True, text=True, timeout=3, user=u).stdout.strip().endswith('= 5'):
+                subprocess.run(x + ['-f', a, '32c', '-set', a, '0'], capture_output=True, timeout=3, user=u); print('plain scaling in gamescope', flush=True)
+        except (OSError, subprocess.SubprocessError) as x: print('scaling filter: %s' % x, flush=True)
+        return
 
 class Hands:   # the Touch controllers' buttons, as the SteamVR driver reads them
     def __init__(self): self.m = None
@@ -96,9 +112,10 @@ def serve():
     pages = Pages(); touched = menu = time.monotonic()
     def end(*_): pages.go_on(); write(fan, 255); speeds(False, None); sys.exit(0)
     signal.signal(signal.SIGTERM, end); signal.signal(signal.SIGINT, end)
-    hands = Hands(); js = {}; used = time.monotonic(); next_look = 0; level = 255.0; playing = True; profile = 'Balanced'; manual = False; was = None; top = 587
+    hands = Hands(); js = {}; used = time.monotonic(); next_look = 0; level = 255.0; playing = True; profile = 'Balanced'; manual = False; was = None; top = 587; next_filter = 0
     while True:
         r = select.select(list(js), [], [], 0.25)[0]
+        if r: time.sleep(0.1)    # a stick sends hundreds of events a second: take them together
         for f in r:
             try: data = os.read(f, 4096)
             except BlockingIOError: continue
@@ -118,6 +135,7 @@ def serve():
             t = hottest(); want = fan_for(t); level = want if want > level else max(want, level - 25); write(fan, round(level))    # up at once, down slowly
             playing = game(); profile = manager('PerformanceProfile') or profile; manual = manager('GpuPerformanceLevel') == 'manual'
             if manual: write(GPU, read(GPU.replace('max_freq', 'min_freq')))    # steamos-manager sets both to the chosen clock; undo what we wrote meanwhile
+            if playing and now >= next_filter: next_filter = now + 30; plain_scaling()    # Steam sets it again at times
             top = 670 if read('/var/lib/q2/gpumhz') == '670' else 587
             if now - touched > 60 and not starting or playing and now - menu > 60: pages.pause(3)
             for f in js: os.close(f)

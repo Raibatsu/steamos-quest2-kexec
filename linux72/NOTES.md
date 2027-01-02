@@ -666,3 +666,14 @@ Whole headset in Steam's menu at 72 Hz, USB input plus battery current; the test
 - **Menus that move by themselves in flat games, Owlboy quitting at a tap:** Meta's `trackingservice` makes a gamepad for each Touch controller (`Device 0x...`, 2833:0160, again after every wake-up) whose sticks stay at 0 of 0..65533: fully up and left
   for a game. Owlboy's menu wandered to "Exit game", and the next tap chose it. `72-q2-meta-gamepads.rules` hides them from games; Steam's own "X-Box 360 pad" carries the buttons.
 - **Open: gamescope (3.16.29) crashes now and then when a game starts or the headset wakes.** One dump: `handle_presented_for_window` uses a window's `main_surface` after that surface is gone (`info->last_refresh_cycle`, +0x1b2084). Second dump not worked out.
+
+## Risk of Rain 2: what limits a heavy flat game (2027-01-02)
+
+Lowest settings, 1280x720, 30 fps cap, headset at 90 Hz. About 24 fps (43 ms a frame) in the scene measured. Count frames by `dxvk-submit` jobs over 8 ms in `msm_gpu_submit_retired`; mangoapp's jobs miss frames (20 instead of 24).
+
+- **GPU 100 % full at 670 MHz:** 25.5 ms a frame for the game, and with SteamVR's turns 38 ms until it is done; the game hands in the next frame only then. Close behind: the main thread, 52 ms a frame in a heavier scene (then the GPU has time left);
+  0.46 instructions per cycle, 31 instruction cache misses and 22 wrong branches per 1000, almost all in FEX's translated code.
+- **Gain: plain scaling in gamescope instead of SGSR** (`GAMESCOPE_NEW_SCALING_FILTER` 5 -> 0): gamescope then draws nothing (4.0 ms 25 times a second before). SteamVR 37 -> 51 updates a second, the slowest tenth of frames 48.9 -> 43.5 ms, the game 24.0 -> 24.4. `q2power` does it.
+- **No gain:** main thread on the fastest core together with the compositor: far worse; with the compositor moved to 5-6: 24.7 fps but SteamVR 37 -> 34. Huge pages: memory too fragmented to make any. `gmem` drawing: game 25.5 -> 31.7 ms, SteamVR 22.
+  Processor clocks by `schedutil`: same power (9.8 against 9.7 W) and no more frames; lower maximum clocks: 24 -> 21-22 fps. The DDR and L3 votes are already at their maximum.
+- **Open:** `q2launchwrap` does not get `TU_DEBUG_FILE` from Steam (only the game itself does), so the `gmem` setting for VR games is not applied. It must go to VR games only: it slows this one. Not tried: 72 Hz, DXVK options, FEX settings.
