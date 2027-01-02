@@ -23,10 +23,12 @@ for u in $(nmcli -t -f UUID,TYPE con show 2>/dev/null | sed -n 's/:802-11-wirele
 done
 d=$(ls /sys/bus/serial/devices 2>/dev/null | grep -- '-' | head -1)
 if [ -n "$d" ]; then
+  # If the chip does not answer, the driver tries for over a minute and "unbind" waits for it. The kernel restarts the headset when something waits for 30 s: not for this
+  h=$(cat /proc/sys/kernel/hung_task_panic); echo 0 > /proc/sys/kernel/hung_task_panic
   if ! grep -q 'setup on UART is completed' /dev/null 2>/dev/null && ! hciconfig hci0 2>/dev/null | grep -q "BD Address: 02:"; then
     echo "$d" > /sys/bus/serial/drivers/hci_uart_qca/unbind 2>/dev/null; sleep 2
     echo "$d" > /sys/bus/serial/drivers/hci_uart_qca/bind 2>&1 && L "Bluetooth re-probed" || L "Bluetooth bind failed"
   else L "Bluetooth already configured"; fi
-  sleep 6; systemctl --no-block restart bluetooth 2>/dev/null
+  sleep 6; echo "${h:-1}" > /proc/sys/kernel/hung_task_panic; systemctl --no-block restart bluetooth 2>/dev/null
 else L "Bluetooth: no UART device"; fi
 exit 0

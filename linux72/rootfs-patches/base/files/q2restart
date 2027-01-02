@@ -51,7 +51,10 @@ def load():
     except (OSError, ValueError) as e: stop('boot files: %s' % e)
     # the device tree only fits the kernel it came with
     note = read('/sys/kernel/notes'); n, d, t = struct.unpack_from('<3I', note)
-    if t != 3 or note[12 + n:12 + n + d] not in image: stop('the kernel in %s is not the one that is running' % B)
+    bid = note[12 + n:12 + n + d]
+    # after a kernel update: build IDs of older kernels that have the same device tree
+    also = read(B + '/also-for').decode().split() if os.path.exists(B + '/also-for') else []
+    if t != 3 or (bid not in image and bid.hex() not in also): stop('the kernel in %s is not the one that is running' % B)
     if slot + MAP > len(rd): stop('boot files do not fit together')
     rd[slot:slot + MAP] = block_map(); fdt = read('/sys/firmware/fdt')
     m = re.search(r'^\s*([0-9a-f]+)-[0-9a-f]+ : Kernel code', read('/proc/iomem').decode(), re.M)
@@ -70,6 +73,15 @@ def load():
     r = run('/usr/bin/q2kexec', '-l', '-B', '%x' % base, '-D', W + '/fdt', B + '/Image', W + '/initrd'); shutil.rmtree(W)
     if r.returncode or read('/sys/kernel/kexec_loaded').strip() != b'1': stop('kexec: %s' % (r.stderr or r.stdout).strip())
 
+def bluetooth_off():    # left on, the chip sometimes does not answer the next kernel. Not worth waiting for if it hangs
+    d = '/sys/bus/serial/drivers/hci_uart_qca'
+    for n in os.listdir(d) if os.path.isdir(d) else ():
+        if not n.startswith('serial'): continue
+        with open('/proc/sys/kernel/hung_task_panic', 'w') as f: f.write('0')
+        p = subprocess.Popen(['/bin/sh', '-c', 'echo %s > %s/unbind' % (n, d)]); t = time.time()
+        while p.poll() is None and time.time() - t < 8: time.sleep(0.1)
+        log('Bluetooth off after %.1f s' % (time.time() - t) if p.poll() == 0 else 'Bluetooth did not switch off')
+
 def jump():
     if read('/sys/kernel/kexec_loaded').strip() != b'1': return
     def say(m):
@@ -80,7 +92,7 @@ def jump():
     say('starting SteamOS again'); os.execv('/usr/bin/q2kexec', ['q2kexec', '-e'])
 
 what = sys.argv[1:] and sys.argv[1]
-if what == 'load': load(); log('loaded, SteamOS starts again')
+if what == 'load': load(); bluetooth_off(); log('loaded, SteamOS starts again')
 elif what == 'check': load(); run('/usr/bin/q2kexec', '-u'); print('ok: "Restart" will start SteamOS again')
 elif what == 'jump': jump()
 elif what == 'quest': open(SKIP, 'w').close(); os.execv('/usr/bin/systemctl', ['systemctl', 'reboot'])
