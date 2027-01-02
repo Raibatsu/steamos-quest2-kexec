@@ -11,6 +11,7 @@ if [ -e $M ]; then    # the last start ended while this was running: leave it ou
   rm -f $M; sync; say "left out, because the last start ended during the release"; exit 0
 fi
 touch $M; sync -f $M
+trap 'rm -f $M; sync; exit 0' TERM    # a normal restart or shutdown in the meantime is not a crash
 for s in $STEPS; do echo "sum $s" > $F; done
 # SteamVR uses the cameras, DSPs, graphics, screen and Wi-Fi; without it, wait the same time anyway
 for i in $(seq 75); do [ "$(cat /tmp/q2vr/state 2>/dev/null)" = running ] && break; sleep 2; done
